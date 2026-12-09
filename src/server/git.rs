@@ -6,7 +6,7 @@ mod public;
 mod submodules;
 mod types;
 pub(super) use submodules::{
-    repository_summaries, repository_url, resolve_repository, submodule_paths,
+    GitRepositorySummary, repository_summaries, repository_url, resolve_repository, submodule_paths,
 };
 
 #[cfg(test)]

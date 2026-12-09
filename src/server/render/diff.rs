@@ -5,7 +5,7 @@ use crate::config::ProjectConfig;
 use super::{
     super::{
         assets::{DIFF_VIEWER_SCRIPT_SRC, DIFF_VIEWER_STYLE_HREF, HTMX_SCRIPT_SRC},
-        constants::DIFF_ROUTE_SEGMENT,
+        constants::{DIFF_ROUTE_SEGMENT, INLINE_FILE_DIFF_LIMIT},
         git::{
             FileSectionKind, GitCommitReport, GitDiffReport, GitFileChange, GitFileDiff,
             GitHistoryReport, repository_url,
@@ -170,12 +170,11 @@ fn diff_line_counts(content: &str) -> (usize, usize) {
 }
 
 pub(in crate::server) fn render_diff_file_update(
-    report: &GitDiffReport,
+    file_changes: &[GitFileChange],
     path: &str,
     action_url: &str,
 ) -> Markup {
-    let change = report
-        .file_changes
+    let change = file_changes
         .iter()
         .find(|change| change.path == path || change.original_path.as_deref() == Some(path));
     html! {
@@ -183,7 +182,7 @@ pub(in crate::server) fn render_diff_file_update(
             @for kind in [FileSectionKind::Unstaged, FileSectionKind::Staged] {
                 template data-file-section-update=(kind.data_key()) {
                     @if let Some(change) = change.filter(|change| kind.includes(change)) {
-                        (git_file_card(change, kind, action_url))
+                        (git_file_card(change, kind, action_url, false))
                     }
                 }
             }
@@ -219,7 +218,7 @@ pub(in crate::server) fn render_project_diff(
                     description: &description,
                     path: Some(&repo_path),
                 }))
-                div class="diff-workspace" data-diff-workspace data-action-url=(&action_url) {
+                div class="diff-workspace" data-diff-workspace data-action-url=(&action_url) data-diff-tag=(report.entity_tag()) {
                     (render_diff_workspace_fragment(report, &action_url))
                 }
                 script type="module" src=(DIFF_VIEWER_SCRIPT_SRC) {}
@@ -345,6 +344,7 @@ fn git_file_section(
     kind: FileSectionKind,
     action_url: &str,
 ) -> Markup {
+    let defer_patch = changes.len() > INLINE_FILE_DIFF_LIMIT;
     let section_changes = changes
         .iter()
         .filter(|change| kind.includes(change))
@@ -363,7 +363,7 @@ fn git_file_section(
             } @else {
                 div class="file-list" {
                     @for change in &section_changes {
-                        (git_file_card(change, kind, action_url))
+                        (git_file_card(change, kind, action_url, defer_patch))
                     }
                 }
             }
@@ -371,12 +371,13 @@ fn git_file_section(
     }
 }
 
-fn git_file_card(change: &GitFileChange, kind: FileSectionKind, action_url: &str) -> Markup {
-    let visible_diffs = change
-        .diffs
-        .iter()
-        .filter(|diff| kind.includes_diff(diff))
-        .collect::<Vec<_>>();
+fn git_file_card(
+    change: &GitFileChange,
+    kind: FileSectionKind,
+    action_url: &str,
+    defer_patch: bool,
+) -> Markup {
+    let patch_url = defer_patch.then(|| file_patch_href(action_url, change, kind));
     let (selection_form, selection_action) = match kind {
         FileSectionKind::Unstaged => ("stage-action-form", "staging"),
         FileSectionKind::Staged => ("unstage-action-form", "unstaging"),
@@ -414,17 +415,52 @@ fn git_file_card(change: &GitFileChange, kind: FileSectionKind, action_url: &str
                     }
                 }
             }
-            div class="file-content" {
-                @if visible_diffs.is_empty() {
-                    div class="empty" { "No inline diff for this file." }
-                } @else {
-                    @for diff in visible_diffs {
-                        (git_file_diff(diff))
-                    }
+            div class="file-content" data-file-patch-url=[patch_url] {
+                @if !defer_patch {
+                    (git_file_content(Some(change), kind))
                 }
             }
         }
     }
+}
+
+pub(in crate::server) fn render_diff_file_patch(
+    file_changes: &[GitFileChange],
+    path: &str,
+    kind: FileSectionKind,
+) -> Markup {
+    let change = file_changes.iter().find(|change| change.path == path);
+    git_file_content(change, kind)
+}
+
+fn git_file_content(change: Option<&GitFileChange>, kind: FileSectionKind) -> Markup {
+    let mut diffs = change
+        .into_iter()
+        .flat_map(|change| &change.diffs)
+        .filter(|diff| kind.includes_diff(diff))
+        .peekable();
+    html! {
+        @if diffs.peek().is_none() {
+            div class="empty" { "No inline diff for this file." }
+        } @else {
+            @for diff in diffs {
+                (git_file_diff(diff))
+            }
+        }
+    }
+}
+
+fn file_patch_href(action_url: &str, change: &GitFileChange, kind: FileSectionKind) -> String {
+    let (base, query) = action_url.split_once('?').unwrap_or((action_url, ""));
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+    params.extend_pairs(url::form_urlencoded::parse(query.as_bytes()));
+    params
+        .append_pair("path", &change.path)
+        .append_pair("section", kind.data_key());
+    if let Some(path) = &change.original_path {
+        params.append_pair("original", path);
+    }
+    format!("{base}/file?{}", params.finish())
 }
 
 fn history_href(action_url: &str) -> String {

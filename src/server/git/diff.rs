@@ -1,9 +1,12 @@
 use std::path::Path;
 
+use futures_util::{StreamExt, stream};
 use tokio::{
     fs,
     io::{AsyncReadExt, BufReader},
 };
+
+use crate::server::constants::INLINE_FILE_DIFF_LIMIT;
 
 use super::{
     command::{git_command_label, git_worktree_root, parse_nul_separated_paths, run_git_command},
@@ -22,72 +25,54 @@ pub(in crate::server) async fn collect_repository_view_diff(project_dir: &Path) 
 }
 
 async fn collect_repository_diff(project_dir: &Path, separate_submodules: bool) -> GitDiffReport {
-    let status_summary = if separate_submodules {
-        collect_repository_view_status(project_dir).await
-    } else {
-        collect_project_git_status(project_dir).await
+    let repo_dir = match git_worktree_root(project_dir).await {
+        Ok(path) => path,
+        Err(_) => fs::canonicalize(project_dir)
+            .await
+            .unwrap_or_else(|_| project_dir.to_path_buf()),
     };
-    let fallback_dir = fs::canonicalize(project_dir)
-        .await
-        .unwrap_or_else(|_| project_dir.to_path_buf());
-    let repo_dir = git_worktree_root(project_dir)
-        .await
-        .unwrap_or_else(|_| fallback_dir.clone());
-    let status = collect_git_text(
-        &repo_dir,
-        &["status", "--short", "--branch", "--untracked-files=all"],
-        &[0],
-    )
-    .await;
-
-    if status.output.is_err() {
-        return GitDiffReport {
-            repositories: Vec::new(),
-            selected_repository: String::new(),
-            repo_dir,
-            status: status_summary,
-            error: status.output.err(),
-            file_changes: Vec::new(),
-        };
+    let (status, changes) = tokio::join!(
+        collect_repository_status(&repo_dir, separate_submodules.then_some("dirty"), true),
+        collect_git_file_changes(&repo_dir, separate_submodules),
+    );
+    let (mut file_changes, error) = match changes {
+        Ok(changes) => (changes, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    if !file_changes.is_empty()
+        && (!separate_submodules || file_changes.len() <= INLINE_FILE_DIFF_LIMIT)
+    {
+        let mut unstaged_args = vec!["diff", "--no-ext-diff", "--color=never"];
+        let mut staged_args = vec!["diff", "--cached", "--no-ext-diff", "--color=never"];
+        if separate_submodules {
+            unstaged_args.push("--ignore-submodules=dirty");
+            staged_args.push("--ignore-submodules=dirty");
+        }
+        let untracked = file_changes
+            .iter()
+            .filter(|change| change.index_status == '?')
+            .map(|change| change.path.clone())
+            .collect();
+        let (unstaged_diff, staged_diff, untracked_diff) = tokio::join!(
+            collect_git_text(&repo_dir, &unstaged_args, &[0]),
+            collect_git_text(&repo_dir, &staged_args, &[0]),
+            collect_untracked_diff(&repo_dir, untracked),
+        );
+        for (label, section) in [
+            ("Unstaged", unstaged_diff),
+            ("Staged", staged_diff),
+            ("Untracked", untracked_diff),
+        ] {
+            attach_file_diffs(&mut file_changes, label, &section, section_output(&section));
+        }
     }
-
-    let mut file_changes = collect_git_file_changes(&repo_dir, separate_submodules)
-        .await
-        .unwrap_or_default();
-    let mut unstaged_args = vec!["diff", "--no-ext-diff", "--color=never"];
-    let mut staged_args = vec!["diff", "--cached", "--no-ext-diff", "--color=never"];
-    if separate_submodules {
-        unstaged_args.push("--ignore-submodules=dirty");
-        staged_args.push("--ignore-submodules=dirty");
-    }
-    let unstaged_diff = collect_git_text(&repo_dir, &unstaged_args, &[0]).await;
-    let staged_diff = collect_git_text(&repo_dir, &staged_args, &[0]).await;
-    let untracked_diff = collect_untracked_diff(&repo_dir).await;
-    attach_file_diffs(
-        &mut file_changes,
-        "Unstaged",
-        &unstaged_diff,
-        section_output(&unstaged_diff),
-    );
-    attach_file_diffs(
-        &mut file_changes,
-        "Staged",
-        &staged_diff,
-        section_output(&staged_diff),
-    );
-    attach_file_diffs(
-        &mut file_changes,
-        "Untracked",
-        &untracked_diff,
-        section_output(&untracked_diff),
-    );
 
     GitDiffReport {
         repositories: Vec::new(),
         selected_repository: String::new(),
         repo_dir,
-        status: status_summary,
-        error: None,
+        status: status.unwrap_or_default(),
+        error,
         file_changes,
     }
 }
@@ -95,67 +80,42 @@ async fn collect_repository_diff(project_dir: &Path, separate_submodules: bool) 
 pub(in crate::server) async fn collect_project_file_diff(
     project_dir: &Path,
     path: &str,
-) -> GitDiffReport {
-    let status_summary = collect_repository_view_status(project_dir).await;
-    let fallback_dir = fs::canonicalize(project_dir)
-        .await
-        .unwrap_or_else(|_| project_dir.to_path_buf());
-    let repo_dir = git_worktree_root(project_dir)
-        .await
-        .unwrap_or_else(|_| fallback_dir.clone());
-    let status_args = vec![
-        "status".to_string(),
-        "--porcelain=v1".to_string(),
-        "-z".to_string(),
-        "--untracked-files=all".to_string(),
-        "--ignore-submodules=dirty".to_string(),
-        "--".to_string(),
-        path.to_string(),
+    original_path: Option<&str>,
+) -> Result<Vec<GitFileChange>, String> {
+    let repo_dir = git_worktree_root(project_dir).await?;
+    let path_args = ["--", path].into_iter().chain(original_path);
+    let mut status_args = vec![
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=dirty",
     ];
-    let mut file_changes = match run_git_command(&repo_dir, &status_args, &[0]).await {
-        Ok(output) => parse_porcelain_status(&output.stdout),
-        Err(error) => {
-            return GitDiffReport {
-                repositories: Vec::new(),
-                selected_repository: String::new(),
-                repo_dir,
-                status: status_summary,
-                error: Some(error),
-                file_changes: Vec::new(),
-            };
-        }
-    };
+    status_args.extend(path_args.clone());
+    let output = run_git_command(&repo_dir, &status_args, &[0]).await?;
+    let mut file_changes = parse_porcelain_status(&output.stdout);
 
     if file_changes.is_empty() {
-        return GitDiffReport {
-            repositories: Vec::new(),
-            selected_repository: String::new(),
-            repo_dir,
-            status: status_summary,
-            error: None,
-            file_changes,
-        };
+        return Ok(file_changes);
     }
 
-    let unstaged_args = vec![
-        "diff".to_string(),
-        "--no-ext-diff".to_string(),
-        "--ignore-submodules=dirty".to_string(),
-        "--color=never".to_string(),
-        "--".to_string(),
-        path.to_string(),
+    let mut unstaged_args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--ignore-submodules=dirty",
+        "--color=never",
     ];
-    let staged_args = vec![
-        "diff".to_string(),
-        "--cached".to_string(),
-        "--no-ext-diff".to_string(),
-        "--ignore-submodules=dirty".to_string(),
-        "--color=never".to_string(),
-        "--".to_string(),
-        path.to_string(),
-    ];
-    let unstaged_diff = collect_git_text(&repo_dir, &unstaged_args, &[0]).await;
-    let staged_diff = collect_git_text(&repo_dir, &staged_args, &[0]).await;
+    let mut staged_args = unstaged_args.clone();
+    staged_args.push("--cached");
+    unstaged_args.extend(path_args.clone());
+    staged_args.extend(path_args);
+    let (unstaged_diff, staged_diff) = tokio::join!(
+        collect_git_text(&repo_dir, &unstaged_args, &[0]),
+        collect_git_text(&repo_dir, &staged_args, &[0]),
+    );
     attach_file_diffs(
         &mut file_changes,
         "Unstaged",
@@ -179,14 +139,7 @@ pub(in crate::server) async fn collect_project_file_diff(
         );
     }
 
-    GitDiffReport {
-        repositories: Vec::new(),
-        selected_repository: String::new(),
-        repo_dir,
-        status: status_summary,
-        error: None,
-        file_changes,
-    }
+    Ok(file_changes)
 }
 
 /// Returns the version of a text file at HEAD. New, untracked files use an
@@ -233,18 +186,23 @@ pub(crate) async fn file_baseline(project_dir: &Path, file: &Path) -> Option<Str
     untracked.then(String::new)
 }
 
-pub(in crate::server) async fn collect_project_git_status(project_dir: &Path) -> GitStatusSummary {
-    collect_repository_status(project_dir, None).await
+pub(in crate::server) async fn collect_project_git_status(
+    project_dir: &Path,
+) -> Option<GitStatusSummary> {
+    collect_repository_status(project_dir, None, false).await
 }
 
 pub(super) async fn collect_repository_view_status(project_dir: &Path) -> GitStatusSummary {
-    collect_repository_status(project_dir, Some("dirty")).await
+    collect_repository_status(project_dir, Some("dirty"), false)
+        .await
+        .unwrap_or_default()
 }
 
 async fn collect_repository_status(
     project_dir: &Path,
     ignore_submodules: Option<&str>,
-) -> GitStatusSummary {
+    all_untracked: bool,
+) -> Option<GitStatusSummary> {
     // Catalog project directories are normalized to worktree roots during discovery, so status
     // refreshes can run there directly without a separate `git rev-parse` process per project.
     let repo_dir = project_dir;
@@ -252,24 +210,43 @@ async fn collect_repository_status(
     let submodules_arg = ignore_submodules.map(|value| format!("--ignore-submodules={value}"));
 
     let mut status_args = vec![
+        "--no-optional-locks",
         "status",
         "--porcelain=v2",
         "--branch",
         "-z",
-        "--untracked-files=normal",
+        if all_untracked {
+            "--untracked-files=all"
+        } else {
+            "--untracked-files=normal"
+        },
     ];
     let mut diff_args = vec!["diff", "HEAD", "--numstat", "--no-renames"];
     if let Some(arg) = submodules_arg.as_deref() {
         status_args.push(arg);
         diff_args.push(arg);
     }
-    let status_future = run_git_command(repo_dir, &status_args, &[0]);
-    let diff_future = run_git_command(repo_dir, &diff_args, &[0]);
-    let (status, diff) = tokio::join!(status_future, diff_future);
+    let output = run_git_command(repo_dir, &status_args, &[0]).await.ok()?;
+    let (untracked, tracked_changes) = apply_porcelain_v2_status(&mut summary, &output.stdout);
+    let count_untracked = stream::iter(untracked)
+        .map(|path| async move { untracked_text_line_count(&repo_dir.join(path)).await })
+        .buffered(16)
+        .fold(0usize, |total, lines| async move { total + lines });
+    let (tracked_counts, untracked_lines) = tokio::join!(
+        async {
+            if tracked_changes {
+                Some(run_git_command(repo_dir, &diff_args, &[0]).await)
+            } else {
+                None
+            }
+        },
+        count_untracked,
+    );
+    summary.additions += untracked_lines;
 
-    match diff {
-        Ok(output) => add_numstat(&mut summary, &String::from_utf8_lossy(&output.stdout)),
-        Err(_) => {
+    match tracked_counts {
+        Some(Ok(output)) => add_numstat(&mut summary, &String::from_utf8_lossy(&output.stdout)),
+        Some(Err(_)) => {
             let mut cached_args = vec!["diff", "--cached", "--numstat", "--no-renames"];
             let mut unstaged_args = vec!["diff", "--numstat", "--no-renames"];
             if let Some(arg) = submodules_arg.as_deref() {
@@ -285,19 +262,16 @@ async fn collect_repository_status(
                 add_numstat(&mut summary, &String::from_utf8_lossy(&output.stdout));
             }
         }
+        None => {}
     }
-
-    if let Ok(output) = status {
-        for path in apply_porcelain_v2_status(&mut summary, &output.stdout) {
-            summary.additions += untracked_text_line_count(&repo_dir.join(path)).await;
-        }
-    }
-    summary
+    Some(summary)
 }
 
-fn apply_porcelain_v2_status(summary: &mut GitStatusSummary, output: &[u8]) -> Vec<String> {
+fn apply_porcelain_v2_status(summary: &mut GitStatusSummary, output: &[u8]) -> (Vec<String>, bool) {
     let mut untracked = Vec::new();
-    for entry in output.split(|byte| *byte == 0) {
+    let mut tracked_changes = false;
+    let mut entries = output.split(|byte| *byte == 0);
+    while let Some(entry) = entries.next() {
         if let Some(counts) = entry.strip_prefix(b"# branch.ab ") {
             let counts = String::from_utf8_lossy(counts);
             for value in counts.split_whitespace() {
@@ -311,10 +285,14 @@ fn apply_porcelain_v2_status(summary: &mut GitStatusSummary, output: &[u8]) -> V
             summary.dirty = true;
             untracked.push(String::from_utf8_lossy(path).into_owned());
         } else if matches!(entry.first(), Some(b'1' | b'2' | b'u')) {
-            summary.dirty = true;
+            tracked_changes = true;
+            if entry.starts_with(b"2 ") {
+                entries.next(); // A rename has a second NUL-delimited path.
+            }
         }
     }
-    untracked
+    summary.dirty |= tracked_changes;
+    (untracked, tracked_changes)
 }
 
 async fn untracked_text_line_count(path: &Path) -> usize {
@@ -487,7 +465,13 @@ async fn collect_git_file_changes(
     repo_dir: &Path,
     separate_submodules: bool,
 ) -> Result<Vec<GitFileChange>, String> {
-    let mut args = vec!["status", "--porcelain=v1", "-z", "--untracked-files=all"];
+    let mut args = vec![
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+    ];
     if separate_submodules {
         args.push("--ignore-submodules=dirty");
     }
@@ -545,7 +529,7 @@ async fn collect_untracked_file_diff(project_dir: &Path, path: &str) -> GitSecti
     collect_git_text(project_dir, &args, &[0, 1]).await
 }
 
-async fn collect_untracked_diff(project_dir: &Path) -> GitSection {
+async fn collect_untracked_diff(project_dir: &Path, files: Vec<String>) -> GitSection {
     let command = git_command_label(&[
         "diff",
         "--no-index",
@@ -554,45 +538,27 @@ async fn collect_untracked_diff(project_dir: &Path) -> GitSection {
         "/dev/null",
         "<untracked-file>",
     ]);
-    let files = match run_git_command(
-        project_dir,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-        &[0],
-    )
-    .await
-    {
-        Ok(output) => parse_nul_separated_paths(&output.stdout),
-        Err(error) => {
-            return GitSection {
-                command,
-                output: Err(error),
-            };
-        }
-    };
-
-    if files.is_empty() {
-        return GitSection {
-            command,
-            output: Ok(String::new()),
-        };
-    }
-
+    let outputs = stream::iter(files)
+        .map(|file| async move {
+            let output = run_git_command(
+                project_dir,
+                &[
+                    "diff",
+                    "--no-index",
+                    "--color=never",
+                    "--",
+                    "/dev/null",
+                    &file,
+                ],
+                &[0, 1],
+            )
+            .await;
+            (file, output)
+        })
+        .buffered(4);
+    futures_util::pin_mut!(outputs);
     let mut combined = String::new();
-    for file in files {
-        let output = run_git_command(
-            project_dir,
-            &[
-                "diff",
-                "--no-index",
-                "--color=never",
-                "--",
-                "/dev/null",
-                file.as_str(),
-            ],
-            &[0, 1],
-        )
-        .await;
-
+    while let Some((file, output)) = outputs.next().await {
         match output {
             Ok(output) => {
                 combined.push_str(&String::from_utf8_lossy(&output.stdout));
@@ -795,12 +761,13 @@ mod tests {
     #[test]
     fn parses_porcelain_v2_status_and_branch_counts() {
         let mut summary = GitStatusSummary::default();
-        let untracked = apply_porcelain_v2_status(
+        let (untracked, tracked_changes) = apply_porcelain_v2_status(
             &mut summary,
             b"# branch.oid abc\0# branch.ab +3 -2\x001 .M N... tracked.txt\0? new.txt\0",
         );
 
         assert!(summary.dirty);
+        assert!(tracked_changes);
         assert_eq!(summary.ahead, 3);
         assert_eq!(summary.behind, 2);
         assert_eq!(untracked, ["new.txt"]);
@@ -809,12 +776,13 @@ mod tests {
     #[test]
     fn porcelain_v2_branch_headers_alone_are_clean() {
         let mut summary = GitStatusSummary::default();
-        let untracked = apply_porcelain_v2_status(
+        let (untracked, tracked_changes) = apply_porcelain_v2_status(
             &mut summary,
             b"# branch.oid abc\0# branch.head master\0# branch.ab +0 -0\0",
         );
 
         assert!(!summary.dirty);
+        assert!(!tracked_changes);
         assert!(untracked.is_empty());
     }
 
@@ -837,7 +805,12 @@ mod tests {
         std_fs::write(directory.join("tracked.txt"), "before\n").unwrap();
         git(&directory, &["add", "tracked.txt"]);
         git(&directory, &["commit", "--quiet", "-m", "initial"]);
-        assert!(!collect_project_git_status(&directory).await.is_dirty());
+        assert!(
+            !collect_project_git_status(&directory)
+                .await
+                .unwrap()
+                .is_dirty()
+        );
         let history = collect_project_git_history(&directory).await;
         assert_eq!(history.commits.len(), 1);
         assert_eq!(history.commits[0].subject, "initial");
@@ -849,26 +822,17 @@ mod tests {
 
         std_fs::write(directory.join("tracked.txt"), "after\n").unwrap();
         std_fs::write(directory.join("new.txt"), "new\n").unwrap();
-        let status = collect_project_git_status(&directory).await;
+        let status = collect_project_git_status(&directory).await.unwrap();
         assert!(status.is_dirty());
         assert_eq!(status.additions, 2);
         assert_eq!(status.deletions, 1);
 
-        let tracked = collect_project_file_diff(&directory, "tracked.txt").await;
-        assert_eq!(tracked.file_changes.len(), 1);
-        assert_eq!(tracked.file_changes[0].path, "tracked.txt");
-        assert!(
-            tracked.file_changes[0]
-                .diffs
-                .iter()
-                .any(|diff| diff.label == "Unstaged")
-        );
-        assert!(
-            tracked
-                .file_changes
-                .iter()
-                .all(|change| change.path != "new.txt")
-        );
+        let tracked = collect_project_file_diff(&directory, "tracked.txt", None)
+            .await
+            .unwrap();
+        assert_eq!(tracked.len(), 1);
+        assert_eq!(tracked[0].path, "tracked.txt");
+        assert!(tracked[0].diffs.iter().any(|diff| diff.label == "Unstaged"));
 
         assert_eq!(
             file_baseline(&directory, &directory.join("tracked.txt")).await,

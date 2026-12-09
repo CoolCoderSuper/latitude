@@ -1,8 +1,11 @@
-use std::path::PathBuf;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
+};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub(crate) struct GitDiffReport {
     pub(in crate::server) repositories: Vec<super::submodules::GitRepositorySummary>,
     pub(in crate::server) selected_repository: String,
@@ -12,7 +15,15 @@ pub(crate) struct GitDiffReport {
     pub(in crate::server) file_changes: Vec<GitFileChange>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+impl GitDiffReport {
+    pub(in crate::server) fn entity_tag(&self) -> String {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        format!("\"{:016x}\"", hasher.finish())
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Hash, Serialize, PartialEq, Eq)]
 pub(crate) struct GitStatusSummary {
     pub(in crate::server) dirty: bool,
     pub(in crate::server) additions: usize,
@@ -130,7 +141,7 @@ impl GitAction {
     }
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, Serialize, PartialEq, Eq)]
 pub(in crate::server) struct GitFileChange {
     pub(in crate::server) path: String,
     pub(in crate::server) original_path: Option<String>,
@@ -139,7 +150,7 @@ pub(in crate::server) struct GitFileChange {
     pub(in crate::server) diffs: Vec<GitFileDiff>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, Serialize, PartialEq, Eq)]
 pub(in crate::server) struct GitFileDiff {
     pub(in crate::server) label: String,
     pub(in crate::server) command: String,

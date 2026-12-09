@@ -2,6 +2,7 @@ mod shares;
 mod worktrees;
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -16,6 +17,7 @@ use tokio::fs;
 use tracing::warn;
 
 use crate::config::{ApplicationConfig, ApplicationTarget, ConfigError, PageFormat, ProjectConfig};
+use crate::server::GitStatusSummary;
 use crate::util::encode_hex;
 
 pub(crate) use worktrees::{DiscoveredWorktree, WorktreeRecord};
@@ -122,16 +124,29 @@ impl CatalogStore {
     }
 
     pub(crate) async fn list_projects(&self) -> Result<Vec<ProjectConfig>, StorageError> {
+        let mut tx = self.inner.pool.begin().await?;
         let rows = sqlx::query("SELECT name, enabled, project_dir FROM projects ORDER BY rowid")
-            .fetch_all(&self.inner.pool)
+            .fetch_all(&mut *tx)
             .await?;
-        let mut projects = Vec::with_capacity(rows.len());
-        for row in rows {
-            let mut project = project_from_row(&row)?;
-            project.deployments = self.list_project_deployments(&project.name).await?;
-            projects.push(project);
+        let deployment_rows = sqlx::query("SELECT * FROM deployments ORDER BY rowid")
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let mut deployments = HashMap::<String, Vec<ApplicationConfig>>::new();
+        for row in deployment_rows {
+            deployments
+                .entry(row.try_get("project_name")?)
+                .or_default()
+                .push(deployment_from_row(&row)?);
         }
-        Ok(projects)
+        rows.iter()
+            .map(|row| {
+                let mut project = project_from_row(row)?;
+                project.deployments = deployments.remove(&project.name).unwrap_or_default();
+                Ok(project)
+            })
+            .collect()
     }
 
     pub(crate) async fn get_project(
@@ -149,6 +164,63 @@ impl CatalogStore {
         let mut project = project_from_row(&row)?;
         project.deployments = self.list_project_deployments(&project.name).await?;
         Ok(Some(project))
+    }
+
+    pub(crate) async fn git_statuses(
+        &self,
+    ) -> Result<HashMap<String, Option<GitStatusSummary>>, StorageError> {
+        let rows = sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT s.project_name, s.summary FROM project_git_status s
+             JOIN projects p ON p.name = s.project_name AND p.project_dir = s.project_dir",
+        )
+        .fetch_all(&self.inner.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(name, summary)| Ok((name, decode_git_status(summary)?)))
+            .collect()
+    }
+
+    pub(crate) async fn git_status(
+        &self,
+        project: &ProjectConfig,
+    ) -> Result<Option<GitStatusSummary>, StorageError> {
+        let status = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT summary FROM project_git_status WHERE project_name = ?1 AND project_dir = ?2",
+        )
+        .bind(&project.name)
+        .bind(path_to_db(&project.project_dir))
+        .fetch_optional(&self.inner.pool)
+        .await?;
+        decode_git_status(status.flatten())
+    }
+
+    pub(crate) async fn save_git_status(
+        &self,
+        name: &str,
+        directory: &Path,
+        status: Option<&GitStatusSummary>,
+    ) -> Result<(), StorageError> {
+        let status = status
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| StorageError::Invalid(error.to_string()))?;
+        sqlx::query(
+            "INSERT INTO project_git_status (project_name, project_dir, summary)
+             SELECT name, project_dir, ?3 FROM projects WHERE name = ?1 AND project_dir = ?2
+             ON CONFLICT(project_name) DO UPDATE SET
+                 project_dir = excluded.project_dir,
+                 summary = CASE WHEN project_git_status.project_dir = excluded.project_dir
+                     THEN coalesce(excluded.summary, project_git_status.summary)
+                     ELSE excluded.summary END
+             WHERE project_git_status.project_dir != excluded.project_dir
+                OR (excluded.summary IS NOT NULL AND project_git_status.summary IS NOT excluded.summary)",
+        )
+        .bind(name)
+        .bind(path_to_db(directory))
+        .bind(status)
+        .execute(&self.inner.pool)
+        .await?;
+        Ok(())
     }
 
     pub(crate) async fn create_project(&self, project: ProjectConfig) -> Result<(), StorageError> {
@@ -620,6 +692,14 @@ async fn insert_deployment_tx(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+fn decode_git_status(summary: Option<String>) -> Result<Option<GitStatusSummary>, StorageError> {
+    summary
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|error| StorageError::Invalid(error.to_string()))
 }
 
 fn project_from_row(row: &SqliteRow) -> Result<ProjectConfig, StorageError> {

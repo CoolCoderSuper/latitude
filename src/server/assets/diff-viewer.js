@@ -5,6 +5,7 @@ import { startVisiblePolling } from './polling.js';
   if (!workspace) return;
 
   const actionUrl = workspace.dataset.actionUrl || window.location.pathname;
+  let snapshotTag = workspace.dataset.diffTag;
   let openKeys = new Set();
   let refreshTimer = null;
   let autoRefreshPending = false;
@@ -15,6 +16,9 @@ import { startVisiblePolling } from './polling.js';
   let pointerInteractionActive = false;
   let interactionBlockedUntil = 0;
   let forceNextRefresh = false;
+  let refreshingPatches = false;
+  const pendingPatches = new WeakSet();
+  const renderedPatches = new WeakMap();
 
   const cardKey = (card) => {
     const section = card.dataset.fileSection;
@@ -35,6 +39,13 @@ import { startVisiblePolling } from './polling.js';
   });
 
   workspace.addEventListener('htmx:after:request', (event) => {
+    if (
+      requestVerb(event) === 'get' &&
+      event.detail.ctx.response.status === 304
+    ) {
+      forceNextRefresh = false;
+      hideStatus();
+    }
     if (requestVerb(event) !== 'patch') return;
     if (!event.detail.ctx.response.raw.ok) return;
 
@@ -59,9 +70,10 @@ import { startVisiblePolling } from './polling.js';
 
   workspace.addEventListener('htmx:before:swap', (event) => {
     if (requestVerb(event) !== 'get') return;
+    const nextTag = event.detail.ctx.response.raw.headers.get('etag');
     if (
       (!forceNextRefresh && userIsInteracting()) ||
-      !diffContentChanged(event.detail.ctx.text || '')
+      (!nextTag && !diffContentChanged(event.detail.ctx.text || ''))
     ) {
       forceNextRefresh = false;
       event.preventDefault();
@@ -80,9 +92,16 @@ import { startVisiblePolling } from './polling.js';
 
   workspace.addEventListener('htmx:after:swap', (event) => {
     if (requestVerb(event) !== 'get') return;
+    snapshotTag = event.detail.ctx.response.raw.headers.get('etag');
     autoRefreshPending = false;
     workspace.querySelectorAll('details.file-card').forEach((card) => {
-      if (openKeys.has(cardKey(card))) card.open = true;
+      if (!openKeys.has(cardKey(card))) return;
+      card.open = true;
+      const content = card.querySelector('[data-file-patch-url]');
+      if (content && !content.hasChildNodes()) {
+        renderedPatches.delete(content);
+        void loadFilePatch(content);
+      }
     });
     restoreSelection();
     hideStatus();
@@ -106,6 +125,56 @@ import { startVisiblePolling } from './polling.js';
     captureSelections();
     updateSelectionActions();
   });
+
+  workspace.addEventListener(
+    'toggle',
+    (event) => {
+      const card = event.target;
+      if (card.matches('details.file-card[open]')) {
+        const content = card.querySelector('[data-file-patch-url]');
+        if (content) void loadFilePatch(content);
+      }
+    },
+    true,
+  );
+
+  async function loadFilePatch(content) {
+    if (pendingPatches.has(content)) return;
+    pendingPatches.add(content);
+    if (!renderedPatches.has(content)) content.textContent = 'Loading diff…';
+    try {
+      const response = await fetch(content.dataset.filePatchUrl, {
+        credentials: 'same-origin',
+      });
+      if (!response.ok) throw new Error('Could not load the diff');
+      const html = await response.text();
+      if (!content.isConnected || renderedPatches.get(content) === html) return;
+      content.innerHTML = html;
+      renderedPatches.set(content, html);
+    } catch {
+      if (!renderedPatches.has(content))
+        content.textContent =
+          'Could not load the diff. Close and reopen to retry.';
+    } finally {
+      pendingPatches.delete(content);
+    }
+  }
+
+  async function refreshOpenPatches() {
+    if (refreshingPatches) return;
+    refreshingPatches = true;
+    try {
+      const patches = workspace.querySelectorAll(
+        'details[open] [data-file-patch-url]',
+      );
+      for (const content of patches) {
+        if (document.hidden || userIsInteracting()) break;
+        if (content.isConnected) await loadFilePatch(content);
+      }
+    } finally {
+      refreshingPatches = false;
+    }
+  }
 
   workspace.addEventListener('pointerdown', (event) => {
     if (event.target.closest('button, input, a, form')) return;
@@ -255,6 +324,8 @@ import { startVisiblePolling } from './polling.js';
   }
 
   function diffSnapshot(root) {
+    const repositories =
+      root.querySelector('.git-repositories')?.outerHTML || '';
     const overview = root.querySelector('.git-overview')?.outerHTML || '';
     const collectionError =
       root.querySelector('[data-git-collection-error]')?.outerHTML || '';
@@ -267,6 +338,9 @@ import { startVisiblePolling } from './polling.js';
         clone
           .querySelectorAll('details[open]')
           .forEach((details) => details.removeAttribute('open'));
+        clone.querySelectorAll('[data-file-patch-url]').forEach((content) => {
+          content.replaceChildren();
+        });
         clone.querySelectorAll('[data-file-select]').forEach((checkbox) => {
           checkbox.checked = false;
         });
@@ -279,7 +353,7 @@ import { startVisiblePolling } from './polling.js';
         return clone.outerHTML;
       },
     );
-    return `${overview}\n${collectionError}\n${panels.join('\n')}`;
+    return `${repositories}\n${overview}\n${collectionError}\n${panels.join('\n')}`;
   }
 
   function blockRefreshFor(milliseconds) {
@@ -347,10 +421,12 @@ import { startVisiblePolling } from './polling.js';
     )
       return;
     autoRefreshPending = true;
+    void refreshOpenPatches();
     htmx.ajax('GET', actionUrl, {
       source: workspace,
       target: workspace,
       swap: 'innerMorph',
+      headers: snapshotTag ? { 'If-None-Match': snapshotTag } : {},
     });
   }
 
@@ -373,11 +449,8 @@ import { startVisiblePolling } from './polling.js';
     }
   }
 
-  startVisiblePolling(refreshChanges, 2000, { runOnVisible: true });
-  startVisiblePolling(fetchRemote, 30000, {
-    immediate: true,
-    runOnVisible: true,
-  });
+  startVisiblePolling(refreshChanges, 5000, { runOnVisible: true });
+  startVisiblePolling(fetchRemote, 30000);
   restoreSelection();
 
   function showStatus(message, isError) {

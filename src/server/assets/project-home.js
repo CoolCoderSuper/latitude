@@ -17,6 +17,12 @@ import { startVisiblePolling } from './polling.js';
       'text/html',
     );
     if (projectListSnapshot(document) === projectListSnapshot(incoming)) {
+      incoming.querySelectorAll('[data-project-git-status]').forEach((next) => {
+        const current = document.getElementById(next.id);
+        if (current && !current.isEqualNode(next)) {
+          current.replaceChildren(...next.childNodes);
+        }
+      });
       event.preventDefault();
     }
   });
@@ -44,32 +50,27 @@ import { startVisiblePolling } from './polling.js';
   let gitRefreshPending = false;
   const projectName = shell.dataset.project;
 
-  async function refreshGitStatuses(fetchRemote = false, autoRefresh = false) {
+  async function refreshGitStatuses(fetchRemote = false) {
     if (gitRefreshPending || document.hidden) return;
     gitRefreshPending = true;
     const endpoint = projectName
       ? `/__latitude/api/projects/${encodeURIComponent(projectName)}`
       : '/__latitude/api/projects';
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ refresh: 'auto' });
     if (fetchRemote) params.set('fetch', '1');
-    if (autoRefresh) params.set('refresh', 'auto');
-    const query = params.toString();
     try {
-      const response = await fetch(`${endpoint}${query ? `?${query}` : ''}`, {
+      const response = await fetch(`${endpoint}?${params}`, {
         credentials: 'same-origin',
       });
-      if (!response.ok) return;
+      if (!response.ok || !projectName) return;
       const payload = await response.json();
-      const projects = projectName ? [payload] : payload.projects;
-      projects.forEach((project) => {
-        shell
-          .querySelectorAll('[data-project-git-status]')
-          .forEach((container) => {
-            if (container.dataset.projectGitStatus === project.name) {
-              renderGitStatus(container, project);
-            }
-          });
-      });
+      shell
+        .querySelectorAll('[data-project-git-status]')
+        .forEach((container) => {
+          if (container.dataset.projectGitStatus === payload.name) {
+            renderGitStatus(container, payload);
+          }
+        });
     } catch {
       // Keep the current status visible while the server or remote is unavailable.
     } finally {
@@ -138,11 +139,12 @@ import { startVisiblePolling } from './polling.js';
     return `${count} ${count === 1 ? 'commit' : 'commits'} to ${action}`;
   }
 
-  startVisiblePolling(() => refreshGitStatuses(false, true), 2000);
-  startVisiblePolling(() => refreshGitStatuses(true, true), 30000, {
-    immediate: true,
-    runOnVisible: true,
-  });
+  if (projectName) {
+    startVisiblePolling(refreshGitStatuses, 5000, {
+      runOnVisible: true,
+    });
+  }
+  startVisiblePolling(() => refreshGitStatuses(true), 30000);
 
   shell.addEventListener('click', async (event) => {
     const target = event.target instanceof Element ? event.target : null;

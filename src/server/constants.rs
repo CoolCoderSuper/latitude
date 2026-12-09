@@ -4,6 +4,7 @@ use crate::config::MAX_PAGE_BINARY_CONTENT_BYTES;
 
 pub(super) const DEFAULT_PAGE_TITLE: &str = "Latitude Page";
 pub(super) const DIFF_ROUTE_SEGMENT: &str = "_diff";
+pub(super) const INLINE_FILE_DIFF_LIMIT: usize = 100;
 pub(super) const FILES_ROUTE_SEGMENT: &str = "_files";
 pub(super) const DESKTOP_ROUTE_SEGMENT: &str = "_desktop";
 pub(super) const TERMINAL_ROUTE_SEGMENT: &str = "_terminal";

@@ -25,15 +25,17 @@ use super::super::{
     },
     desktop_api::execute_desktop_action_request,
     git::{
-        GitCommandExecution, collect_project_file_diff, collect_project_git_commit,
-        collect_project_git_history_page, collect_repository_view_diff, handle_git_action_request,
-        repository_summaries, repository_url, resolve_repository, submodule_paths,
+        FileSectionKind, GitCommandExecution, GitRepositorySummary, collect_project_file_diff,
+        collect_project_git_commit, collect_project_git_history_page, collect_repository_view_diff,
+        handle_git_action_request, repository_summaries, repository_url, resolve_repository,
+        submodule_paths,
     },
     render::{
-        render_diff_file_update, render_diff_workspace_fragment, render_git_history_page,
-        render_project_diff, render_project_files, render_project_git_commit,
-        render_project_git_history, render_project_home, render_project_terminal,
-        render_root_desktop, render_root_terminal, render_server_home, render_share_login,
+        render_diff_file_patch, render_diff_file_update, render_diff_workspace_fragment,
+        render_git_history_page, render_project_diff, render_project_files,
+        render_project_git_commit, render_project_git_history, render_project_home,
+        render_project_terminal, render_root_desktop, render_root_terminal, render_server_home,
+        render_share_login,
     },
     response::{html_response, html_status_response, json_error, plain_response},
     terminal_api::{
@@ -501,18 +503,15 @@ async fn serve_project_home(
         );
     }
 
-    super::refresh_project_git_snapshot(
-        state,
-        &project.name,
-        false,
-        GitCommandExecution::Interactive,
-    )
-    .await;
-    let git_status = state
-        .project_git_statuses()
-        .await
-        .remove(&project.name)
-        .unwrap_or_default();
+    let status = if req.method() == Method::GET && !req.headers().contains_key("hx-request") {
+        super::refresh_project_git_status(state, project).await
+    } else {
+        None
+    };
+    let git_status = match status {
+        Some(status) => status,
+        None => state.project_git_status(project).await.unwrap_or_default(),
+    };
     let show_archived = req.uri().query().is_some_and(|query| {
         url::form_urlencoded::parse(query.as_bytes())
             .any(|(name, value)| name == "archived" && value == "1")
@@ -537,6 +536,7 @@ async fn serve_project_diff(
 ) -> Response<Body> {
     let method = req.method().clone();
     let is_htmx_request = req.headers().contains_key("hx-request");
+    let previous_tag = req.headers().get(header::IF_NONE_MATCH).cloned();
     if method != Method::GET && method != Method::HEAD && method != Method::PATCH {
         return plain_response(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -548,9 +548,13 @@ async fn serve_project_diff(
         .find(|(key, _)| key == "repository")
         .map(|(_, value)| value.into_owned())
         .unwrap_or_default();
-    let paths = match submodule_paths(&project.project_dir).await {
-        Ok(paths) => paths,
-        Err(error) => return plain_response(StatusCode::UNPROCESSABLE_ENTITY, error),
+    let paths = if repository.is_empty() {
+        Vec::new()
+    } else {
+        match submodule_paths(&project.project_dir).await {
+            Ok(paths) => paths,
+            Err(error) => return plain_response(StatusCode::UNPROCESSABLE_ENTITY, error),
+        }
     };
     let repo_dir = match resolve_repository(&project.project_dir, &paths, &repository) {
         Ok(path) => path,
@@ -560,6 +564,36 @@ async fn serve_project_diff(
         &format!("/{}/{}", project.name, DIFF_ROUTE_SEGMENT),
         &repository,
     );
+
+    if remainder == "/file" && (method == Method::GET || method == Method::HEAD) {
+        let params: std::collections::HashMap<_, _> =
+            url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).collect();
+        let valid_path = |path: &str| {
+            !path.is_empty()
+                && std::path::Path::new(path)
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+        };
+        let original = params.get("original").map(|path| path.as_ref());
+        let Some(path) = params.get("path").filter(|path| valid_path(path)) else {
+            return plain_response(StatusCode::BAD_REQUEST, "Invalid file path");
+        };
+        if original.is_some_and(|path| !valid_path(path)) {
+            return plain_response(StatusCode::BAD_REQUEST, "Invalid original file path");
+        }
+        let kind = match params.get("section").map(|section| section.as_ref()) {
+            Some("unstaged") => FileSectionKind::Unstaged,
+            Some("staged") => FileSectionKind::Staged,
+            _ => return plain_response(StatusCode::BAD_REQUEST, "Invalid change section"),
+        };
+        return match collect_project_file_diff(&repo_dir, path, original).await {
+            Ok(changes) => html_response(
+                &method,
+                render_diff_file_patch(&changes, path, kind).into_string(),
+            ),
+            Err(error) => plain_response(StatusCode::UNPROCESSABLE_ENTITY, error),
+        };
+    }
 
     if remainder == "/history" && (method == Method::GET || method == Method::HEAD) {
         let params = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
@@ -642,24 +676,63 @@ async fn serve_project_diff(
         let Some(path) = action.affected_path() else {
             return StatusCode::NO_CONTENT.into_response();
         };
-        let mut report = collect_project_file_diff(&repo_dir, path).await;
-        report.selected_repository = repository.clone();
+        let file_changes = match collect_project_file_diff(&repo_dir, path, None).await {
+            Ok(changes) => changes,
+            Err(error) => {
+                error!(%error, project = %project.name, "could not collect diff after applying Git action");
+                return StatusCode::NO_CONTENT.into_response();
+            }
+        };
         return html_response(
             &method,
-            render_diff_file_update(&report, path, &action_url).into_string(),
+            render_diff_file_update(&file_changes, path, &action_url).into_string(),
         );
     }
 
-    let mut report = collect_repository_view_diff(&repo_dir).await;
-    report.selected_repository = repository;
-    if !paths.is_empty() {
-        report.repositories = repository_summaries(&project.project_dir, &paths).await;
-    }
-    if is_htmx_request && method == Method::GET {
-        return html_response(
-            &method,
-            render_diff_workspace_fragment(&report, &action_url).into_string(),
+    let (mut report, paths) = if repository.is_empty() {
+        let (report, paths) = tokio::join!(
+            collect_repository_view_diff(&repo_dir),
+            submodule_paths(&project.project_dir),
         );
+        match paths {
+            Ok(paths) => (report, paths),
+            Err(error) => return plain_response(StatusCode::UNPROCESSABLE_ENTITY, error),
+        }
+    } else {
+        (collect_repository_view_diff(&repo_dir).await, paths)
+    };
+    if !paths.is_empty() {
+        report.repositories = repository_summaries(&project.project_dir, &paths, &repository).await;
+        let selected_index = paths
+            .iter()
+            .position(|path| path == &repository)
+            .map_or(0, |index| index + 1);
+        report.repositories.insert(
+            selected_index,
+            GitRepositorySummary {
+                path: repository.clone(),
+                status: report.status.clone(),
+            },
+        );
+    }
+    report.selected_repository = repository;
+    if is_htmx_request && method == Method::GET {
+        let tag = report.entity_tag();
+        let unchanged = previous_tag
+            .as_ref()
+            .is_some_and(|value| value.as_bytes() == tag.as_bytes());
+        let mut response = if unchanged {
+            StatusCode::NOT_MODIFIED.into_response()
+        } else {
+            html_response(
+                &method,
+                render_diff_workspace_fragment(&report, &action_url).into_string(),
+            )
+        };
+        response
+            .headers_mut()
+            .insert(header::ETAG, tag.parse().expect("valid Git report tag"));
+        return response;
     }
     html_response(
         &method,
@@ -803,18 +876,17 @@ async fn serve_server_home(
         );
     }
 
-    let git_execution = super::git_command_execution(req.uri().query());
-    let git_snapshot_max_age = if git_execution == GitCommandExecution::AutoRefresh {
-        super::AUTO_REFRESH_GIT_SNAPSHOT_MAX_AGE
-    } else {
-        super::INTERACTIVE_GIT_SNAPSHOT_MAX_AGE
-    };
-    super::refresh_git_snapshot(state, false, git_snapshot_max_age, git_execution).await;
-    let is_htmx_refresh = req
-        .headers()
-        .get("HX-Request")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+    let mut statuses = state.project_git_statuses().await;
+    if req.method() == Method::GET && statuses.is_empty() {
+        super::refresh_git_snapshot(
+            state,
+            false,
+            super::AUTO_REFRESH_GIT_SNAPSHOT_MAX_AGE,
+            GitCommandExecution::AutoRefresh,
+        )
+        .await;
+        statuses = state.project_git_statuses().await;
+    }
     let projects = match state.catalog().list_projects().await {
         Ok(projects) => projects,
         Err(error) => {
@@ -830,11 +902,32 @@ async fn serve_server_home(
         url::form_urlencoded::parse(query.as_bytes())
             .any(|(name, value)| name == "archived" && value == "1")
     });
-    let git_statuses = if is_htmx_refresh {
-        std::collections::HashMap::new()
-    } else {
-        state.project_git_statuses().await
-    };
+    if req.method() == Method::GET {
+        let archived: std::collections::HashSet<_> = worktrees
+            .iter()
+            .filter(|worktree| worktree.archived)
+            .map(|worktree| worktree.project_name.as_str())
+            .collect();
+        let missing: Vec<_> = projects
+            .iter()
+            .filter(|project| {
+                project.enabled
+                    && !archived.contains(project.name.as_str())
+                    && !statuses.contains_key(&project.name)
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            super::refresh_project_git_statuses(state, &missing, GitCommandExecution::AutoRefresh)
+                .await;
+            statuses = state.project_git_statuses().await;
+        }
+        super::schedule_local_git_snapshot(state);
+    }
+    let git_statuses = statuses
+        .into_iter()
+        .filter_map(|(name, status)| status.map(|status| (name, status)))
+        .collect();
 
     html_response(
         req.method(),
@@ -910,10 +1003,53 @@ mod submodule_tests {
             .method(method)
             .body(Body::from(body.to_string()))
             .unwrap();
-        let response = serve_project_diff(request, project, remainder, "test").await;
+        let path = remainder.split('?').next().unwrap_or(remainder);
+        let response = serve_project_diff(request, project, path, "test").await;
         let status = response.status();
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn large_change_list_includes_all_files_and_can_open_an_individual_patch() {
+        let root =
+            std::env::temp_dir().join(format!("latitude-large-diff-{}", rand::random::<u64>()));
+        init(&root);
+        for index in 0..1_000 {
+            fs::write(root.join(format!("change-{index:04}.rs")), "// before\n").unwrap();
+        }
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "--quiet", "-m", "add source files"]);
+        for index in 0..1_000 {
+            fs::write(root.join(format!("change-{index:04}.rs")), "// after\n").unwrap();
+        }
+        let project = ProjectConfig {
+            name: "demo".to_string(),
+            enabled: true,
+            project_dir: root.clone(),
+            deployments: Vec::new(),
+        };
+
+        let (status, html) = request(&project, "", Method::GET, "", "/").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(html.matches("data-file-path=").count(), 1_000);
+        assert!(html.contains("1000 files"));
+        assert!(html.contains("overview-additions\">+1000"));
+        assert!(!html.contains("class=\"file-diff\""));
+
+        let (status, patch) = request(
+            &project,
+            "",
+            Method::GET,
+            "",
+            "/file?path=change-0420.rs&section=unstaged",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(patch.contains("class=\"file-diff\""));
+        assert!(patch.contains("// after"));
+        assert!(patch.contains("// before"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

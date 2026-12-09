@@ -37,17 +37,33 @@ async fn refresh_project_git_statuses(
                 }
                 None => None,
             };
-            Some((name, collect_project_git_status(&project_dir).await))
+            let status = collect_project_git_status(&project_dir).await;
+            Some((name, project_dir, status))
         });
     }
 
     while let Some(result) = checks.join_next().await {
         match result {
-            Ok(Some((name, status))) => state.set_project_git_status(name, status).await,
+            Ok(Some((name, directory, status))) => {
+                state
+                    .set_project_git_status(&name, &directory, status.as_ref())
+                    .await;
+            }
             Ok(None) => {}
             Err(error) => warn!(%error, "Git status refresh task failed"),
         }
     }
+}
+
+async fn refresh_project_git_status(
+    state: &AppState,
+    project: &ProjectConfig,
+) -> Option<super::git::GitStatusSummary> {
+    let status = collect_project_git_status(&project.project_dir).await;
+    state
+        .set_project_git_status(&project.name, &project.project_dir, status.as_ref())
+        .await;
+    status
 }
 
 async fn refresh_git_snapshot(
@@ -67,32 +83,30 @@ async fn refresh_git_snapshot(
     } else {
         None
     };
-    let started = std::time::Instant::now();
-    discover_worktrees(state, execution).await;
-    api::refresh_project_list(state, fetch_remote, None, execution).await;
+    update_git_snapshot(state, fetch_remote, execution).await;
     if let Some(permit) = permit {
         permit.complete();
     }
-    debug!(
-        elapsed_ms = started.elapsed().as_millis(),
-        fetch_remote, "request-time Git snapshot refreshed"
-    );
 }
 
-async fn refresh_project_git_snapshot(
-    state: &AppState,
-    project_name: &str,
-    fetch_remote: bool,
-    execution: GitCommandExecution,
-) {
+fn schedule_local_git_snapshot(state: &AppState) {
+    let Some(permit) = state.try_start_local_git_refresh(AUTO_REFRESH_GIT_SNAPSHOT_MAX_AGE) else {
+        return;
+    };
+    let state = state.clone();
+    tokio::spawn(async move {
+        update_git_snapshot(&state, false, GitCommandExecution::AutoRefresh).await;
+        permit.complete();
+    });
+}
+
+async fn update_git_snapshot(state: &AppState, fetch_remote: bool, execution: GitCommandExecution) {
     let started = std::time::Instant::now();
     discover_worktrees(state, execution).await;
-    api::refresh_project_list(state, fetch_remote, Some(project_name), execution).await;
+    api::refresh_project_list(state, fetch_remote, execution).await;
     debug!(
         elapsed_ms = started.elapsed().as_millis(),
-        fetch_remote,
-        project = project_name,
-        "request-time project Git snapshot refreshed"
+        fetch_remote, "Git snapshot refreshed"
     );
 }
 

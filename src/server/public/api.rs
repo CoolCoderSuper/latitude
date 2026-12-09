@@ -8,6 +8,7 @@ use axum::{
     http::{Method, Request, Response, StatusCode, header},
     response::IntoResponse,
 };
+use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use tracing::error;
@@ -163,13 +164,13 @@ pub(in crate::server) async fn public_api_list_projects(
     req: Request<Body>,
 ) -> Result<impl IntoResponse, ApiError> {
     let config = state.config_snapshot().await;
-    super::refresh_git_snapshot(
-        &state,
-        request_fetches_remote(&req),
-        super::INTERACTIVE_GIT_SNAPSHOT_MAX_AGE,
-        super::git_command_execution(req.uri().query()),
-    )
-    .await;
+    let execution = super::git_command_execution(req.uri().query());
+    let max_age = if execution == GitCommandExecution::AutoRefresh {
+        super::AUTO_REFRESH_GIT_SNAPSHOT_MAX_AGE
+    } else {
+        super::INTERACTIVE_GIT_SNAPSHOT_MAX_AGE
+    };
+    super::refresh_git_snapshot(&state, request_fetches_remote(&req), max_age, execution).await;
     let catalog_projects = list_catalog_projects(&state).await?;
     let worktrees = match state.catalog().list_worktrees().await {
         Ok(worktrees) => worktrees,
@@ -188,7 +189,11 @@ pub(in crate::server) async fn public_api_list_projects(
         .filter(|project| project.enabled)
         .map(|project| {
             let status = if project_needs_git_status(&project.name, &worktrees_by_project) {
-                git_statuses.get(&project.name).cloned().unwrap_or_default()
+                git_statuses
+                    .get(&project.name)
+                    .cloned()
+                    .flatten()
+                    .unwrap_or_default()
             } else {
                 Default::default()
             };
@@ -251,7 +256,6 @@ pub(in crate::server) async fn public_api_patch_project_archive(
 pub(super) async fn refresh_project_list(
     state: &AppState,
     fetch_remote: bool,
-    project_name: Option<&str>,
     execution: GitCommandExecution,
 ) {
     let Ok(projects) = state.catalog().list_projects().await else {
@@ -266,15 +270,13 @@ pub(super) async fn refresh_project_list(
     let status_projects = projects
         .into_iter()
         .filter(|project| {
-            project.enabled
-                && project_is_in_refresh_scope(&project.name, project_name)
-                && project_needs_git_status(&project.name, &worktrees_by_project)
+            project.enabled && project_needs_git_status(&project.name, &worktrees_by_project)
         })
         .collect::<Vec<_>>();
 
-    let mut fetches = tokio::task::JoinSet::new();
     if fetch_remote {
         let mut repositories = HashSet::new();
+        let mut directories = Vec::new();
         for project in &status_projects {
             let repository = worktrees_by_project
                 .get(project.name.as_str())
@@ -286,15 +288,16 @@ pub(super) async fn refresh_project_list(
                 })
                 .unwrap_or_else(|| project.project_dir.to_string_lossy().to_ascii_lowercase());
             if repositories.insert(repository) {
-                let project_dir = project.project_dir.clone();
-                fetches.spawn(async move {
-                    let _ = execute_git_action(&project_dir, GitAction::Fetch).await;
-                });
+                directories.push(project.project_dir.clone());
             }
         }
+        stream::iter(directories)
+            .for_each_concurrent(4, |project_dir| async move {
+                let _ = execute_git_action(&project_dir, GitAction::Fetch).await;
+            })
+            .await;
     }
 
-    while fetches.join_next().await.is_some() {}
     super::refresh_project_git_statuses(state, &status_projects, execution).await;
 }
 
@@ -380,20 +383,31 @@ pub(in crate::server) async fn public_api_get_project(
     State(state): State<AppState>,
     req: Request<Body>,
 ) -> Result<impl IntoResponse, ApiError> {
-    super::refresh_project_git_snapshot(
-        &state,
-        &project,
-        request_fetches_remote(&req),
-        super::git_command_execution(req.uri().query()),
-    )
-    .await;
-    let project_config = enabled_project(&state, &project).await?;
+    let project_config = match enabled_project(&state, &project).await {
+        Err(error) if error.status == StatusCode::NOT_FOUND => {
+            // A freshly created worktree may not have been discovered yet.
+            super::discover_worktrees(&state, GitCommandExecution::AutoRefresh).await;
+            enabled_project(&state, &project).await?
+        }
+        result => result?,
+    };
+    let worktrees = state.catalog().list_worktrees().await.unwrap_or_default();
+    let archived = worktrees
+        .iter()
+        .any(|worktree| worktree.project_name == project_config.name && worktree.archived);
+    let git_status = if archived {
+        state.project_git_status(&project_config).await
+    } else {
+        if request_fetches_remote(&req) {
+            let _ = execute_git_action(&project_config.project_dir, GitAction::Fetch).await;
+        }
+        match super::refresh_project_git_status(&state, &project_config).await {
+            Some(status) => Some(status),
+            None => state.project_git_status(&project_config).await,
+        }
+    }
+    .unwrap_or_default();
 
-    let git_status = state
-        .project_git_statuses()
-        .await
-        .remove(&project_config.name)
-        .unwrap_or_default();
     Ok(Json(public_project_detail(
         &project_config,
         &git_status,
@@ -415,10 +429,6 @@ fn project_needs_git_status(
     !worktrees_by_project
         .get(project)
         .is_some_and(|worktree| worktree.archived)
-}
-
-fn project_is_in_refresh_scope(project: &str, requested_project: Option<&str>) -> bool {
-    requested_project.is_none_or(|requested_project| project == requested_project)
 }
 
 pub(in crate::server) async fn public_api_get_project_diff(
@@ -525,15 +535,7 @@ mod tests {
 
     use crate::storage::WorktreeRecord;
 
-    use super::{project_is_in_refresh_scope, project_needs_git_status};
-
-    #[test]
-    fn limits_project_refresh_to_the_requested_project() {
-        assert!(project_is_in_refresh_scope("requested", None));
-        assert!(project_is_in_refresh_scope("unrelated", None));
-        assert!(project_is_in_refresh_scope("requested", Some("requested")));
-        assert!(!project_is_in_refresh_scope("unrelated", Some("requested")));
-    }
+    use super::project_needs_git_status;
 
     #[test]
     fn skips_git_status_for_archived_worktrees() {

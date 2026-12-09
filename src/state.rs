@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -10,9 +10,10 @@ use rand::random;
 use reqwest::Client;
 use sha2::Sha256;
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
+use tracing::warn;
 
 use crate::{
-    config::{BootConfig, ConfigError},
+    config::{BootConfig, ConfigError, ProjectConfig},
     desktop::NativeSessionBridge,
     device::current_hostname,
     server::GitStatusSummary,
@@ -53,7 +54,6 @@ struct AppStateInner {
     public_auth_secret: [u8; 32],
     native_session_bridge: Option<NativeSessionBridge>,
     workspace: WorkspaceServices,
-    project_git_statuses: RwLock<HashMap<String, GitStatusSummary>>,
     git_refresh: Arc<Mutex<GitRefreshState>>,
 }
 
@@ -85,7 +85,6 @@ impl AppState {
                 public_auth_secret: random(),
                 native_session_bridge,
                 workspace: WorkspaceServices::new(workspace_bridge),
-                project_git_statuses: RwLock::new(HashMap::new()),
                 git_refresh: Arc::new(Mutex::new(GitRefreshState::default())),
             }),
         }
@@ -127,16 +126,39 @@ impl AppState {
         self.inner.config.read().await.clone()
     }
 
-    pub(crate) async fn project_git_statuses(&self) -> HashMap<String, GitStatusSummary> {
-        self.inner.project_git_statuses.read().await.clone()
+    pub(crate) async fn project_git_statuses(&self) -> HashMap<String, Option<GitStatusSummary>> {
+        self.catalog().git_statuses().await.unwrap_or_else(|error| {
+            warn!(%error, "could not read saved Git statuses");
+            HashMap::new()
+        })
     }
 
-    pub(crate) async fn set_project_git_status(&self, project: String, status: GitStatusSummary) {
-        self.inner
-            .project_git_statuses
-            .write()
+    pub(crate) async fn project_git_status(
+        &self,
+        project: &ProjectConfig,
+    ) -> Option<GitStatusSummary> {
+        self.catalog()
+            .git_status(project)
             .await
-            .insert(project, status);
+            .unwrap_or_else(|error| {
+                warn!(%error, project = %project.name, "could not read saved Git status");
+                None
+            })
+    }
+
+    pub(crate) async fn set_project_git_status(
+        &self,
+        project: &str,
+        directory: &Path,
+        status: Option<&GitStatusSummary>,
+    ) {
+        if let Err(error) = self
+            .catalog()
+            .save_git_status(project, directory, status)
+            .await
+        {
+            warn!(%error, project, "could not save Git status");
+        }
     }
 
     pub(crate) async fn acquire_git_refresh(
@@ -158,6 +180,23 @@ impl AppState {
         }
         GitRefreshAccess::Leader(GitRefreshPermit {
             fetch_remote,
+            state,
+        })
+    }
+
+    pub(crate) fn try_start_local_git_refresh(
+        &self,
+        max_age: Duration,
+    ) -> Option<GitRefreshPermit> {
+        let state = self.inner.git_refresh.clone().try_lock_owned().ok()?;
+        if state
+            .completed_at
+            .is_some_and(|completed| completed.elapsed() <= max_age)
+        {
+            return None;
+        }
+        Some(GitRefreshPermit {
+            fetch_remote: false,
             state,
         })
     }

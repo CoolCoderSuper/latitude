@@ -507,14 +507,14 @@ fn generated_theme_assets_do_not_follow_system_color_scheme() {
 }
 
 #[test]
-fn project_git_polling_marks_only_periodic_requests_as_auto_refresh() {
+fn project_git_polling_uses_auto_refresh_for_background_requests() {
     let script = include_str!("assets/project-home.js");
 
-    assert!(script.contains("refreshGitStatuses(false, true)"));
-    assert!(script.contains("refreshGitStatuses(true, true)"));
+    assert!(script.contains("startVisiblePolling(refreshGitStatuses, 5000"));
+    assert!(script.contains("startVisiblePolling(() => refreshGitStatuses(true), 30000)"));
     assert!(script.contains("startVisiblePolling"));
     assert!(!script.contains("setInterval"));
-    assert!(script.contains("params.set('refresh', 'auto')"));
+    assert!(script.contains("new URLSearchParams({ refresh: 'auto' })"));
 }
 
 #[test]
@@ -1585,7 +1585,8 @@ fn renders_targeted_diff_file_update() {
         }],
     };
 
-    let rendered = render_diff_file_update(&report, "README.md", "/demo/_diff").into_string();
+    let rendered =
+        render_diff_file_update(&report.file_changes, "README.md", "/demo/_diff").into_string();
 
     assert!(rendered.contains("data-diff-file-update"));
     assert!(rendered.contains("data-file-section-update=\"unstaged\""));
@@ -2513,6 +2514,42 @@ fn serves_full_html_document_without_wrapping() {
         render_page_content(None, PageFormat::Html, html, Some("dark"), TEST_HOSTNAME),
         html
     );
+}
+
+#[tokio::test]
+async fn dashboard_renders_cached_git_status_while_refresh_is_in_progress() {
+    let config = BootConfig::default();
+    let state = test_state_with_fixture(config.clone(), demo_fixture(Vec::new())).await;
+    let cookie = state.public_auth_cookie_value(&config.public_password);
+    state
+        .set_project_git_status(
+            "demo",
+            &state.catalog().get_project("demo").await.unwrap().unwrap().project_dir,
+            Some(&GitStatusSummary {
+                ahead: 7,
+                ..Default::default()
+            }),
+        )
+        .await;
+    let _in_progress = state
+        .try_start_local_git_refresh(std::time::Duration::ZERO)
+        .unwrap();
+    let request = Request::builder()
+        .uri("/?refresh=auto")
+        .header("HX-Request", "true")
+        .header(header::COOKIE, format!("{AUTH_COOKIE_NAME}={cookie}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        public_response(state, request),
+    )
+    .await
+    .expect("dashboard waited for the Git refresh");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("7 commits to push"));
 }
 
 #[tokio::test]
