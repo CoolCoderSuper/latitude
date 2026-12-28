@@ -1,5 +1,5 @@
 import { Plus, Terminal as TerminalIcon, X } from 'lucide-react-native';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Pressable, ScrollView, Text, View } from 'react-native';
 import WebView from 'react-native-webview';
 
@@ -46,7 +46,13 @@ export function TerminalPanel({
     [api, project.name, project.terminal.href],
   );
 
-  return <TerminalWorkspace session={session} target={target} />;
+  return (
+    <TerminalWorkspace
+      key={target.terminalHref}
+      session={session}
+      target={target}
+    />
+  );
 }
 
 export function RootTerminalPanel({
@@ -70,7 +76,13 @@ export function RootTerminalPanel({
     [api, rootTerminal.href, rootTerminal.label],
   );
 
-  return <TerminalWorkspace session={session} target={target} />;
+  return (
+    <TerminalWorkspace
+      key={target.terminalHref}
+      session={session}
+      target={target}
+    />
+  );
 }
 
 function TerminalWorkspace({
@@ -202,12 +214,12 @@ function TerminalSessionView({
 }) {
   const { colors, mode, styles } = useTheme();
   const terminalStyles = useMemo(() => createTerminalStyles(colors), [colors]);
-  const webViewRef = useRef<WebView>(null);
+  const webViewRef = useRef<WebView<unknown>>(null);
   const terminalTheme = useMemo(
     () => terminalDocumentTheme(mode, colors),
     [colors, mode],
   );
-  const initialThemeRef = useRef(terminalTheme);
+  const [initialTheme] = useState(terminalTheme);
   const terminalUrl = useMemo(
     () =>
       authenticatedWebSocketUrl({
@@ -223,10 +235,10 @@ function TerminalSessionView({
       terminalDocument(
         `${terminalTitle} - ${session.title}`,
         terminalUrl,
-        initialThemeRef.current,
+        initialTheme,
         normalizeBaseUrl(baseUrl),
       ),
-    [baseUrl, session.title, terminalTitle, terminalUrl],
+    [baseUrl, initialTheme, session.title, terminalTitle, terminalUrl],
   );
   const terminalThemeScript = useMemo(
     () => terminalThemeInjectionScript(terminalTheme),
@@ -257,7 +269,7 @@ function TerminalSessionView({
       pointerEvents={active ? 'auto' : 'none'}
       style={[terminalStyles.frame, active && terminalStyles.frameActive]}
     >
-      <WebView
+      <WebView<unknown>
         ref={webViewRef}
         domStorageEnabled
         injectedJavaScript={terminalThemeScript}

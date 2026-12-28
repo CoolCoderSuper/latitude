@@ -10,7 +10,7 @@ export const viewerStyles = StyleSheet.create({
   },
   media: { flex: 1, width: '100%', backgroundColor: '#050505' },
   statusOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,

@@ -24,14 +24,12 @@ export function useFileBrowser({
   const [error, setError] = useState<string | null>(null);
   const requestsRef = useRef(new LatestRequestManager());
 
-  const loadFolder = useCallback(
-    async (nextPath: string, showLoading = true) => {
+  const fetchFolder = useCallback(
+    async (nextPath: string) => {
       const request = requestsRef.current.begin(`${projectName}:${nextPath}`);
       if (!request) {
         return;
       }
-      setLoading(showLoading);
-      setError(null);
       try {
         const response = await api.files(
           projectName,
@@ -60,12 +58,18 @@ export function useFileBrowser({
 
   useEffect(() => {
     const requests = requestsRef.current;
-    setSelectedFile(null);
-    setSelectedLine(null);
-    setSelectedColumn(null);
-    void loadFolder('');
+    void fetchFolder('');
     return () => requests.cancel();
-  }, [loadFolder]);
+  }, [fetchFolder]);
+
+  const loadFolder = useCallback(
+    (nextPath: string, showLoading = true) => {
+      setLoading(showLoading);
+      setError(null);
+      return fetchFolder(nextPath);
+    },
+    [fetchFolder],
+  );
 
   const goBack = useCallback(() => {
     if (selectedFile) {

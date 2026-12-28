@@ -16,7 +16,10 @@ type Contact = Point & { span: number; time: number };
 const fit: Transform = { x: 0, y: 0, scale: 1 };
 const maxZoom = 8;
 
-function contact(touches: NativeTouchEvent[], viewport: Size): Contact | null {
+function contact(
+  touches: readonly NativeTouchEvent[],
+  viewport: Size,
+): Contact | null {
   if (touches.length === 0 || touches.length > 2) return null;
   const [first, second = first] = touches;
   const dx = second.locationX - first.locationX;

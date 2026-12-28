@@ -19,6 +19,7 @@ export function AppContent() {
     return (
       <Shell>
         <ConnectScreen
+          key={rememberedBaseUrl}
           error={error}
           initialBaseUrl={rememberedBaseUrl}
           onClearError={clearError}

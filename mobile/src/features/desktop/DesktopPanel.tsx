@@ -113,7 +113,7 @@ export function RootDesktopPanel({
     () => createDesktopControlStyles(chrome),
     [chrome],
   );
-  const webViewRef = useRef<WebView>(null);
+  const webViewRef = useRef<WebView<unknown>>(null);
   const [viewerState, setViewerState] = useState<DesktopViewerState>(() =>
     initialDesktopViewerState(rootDesktop.view_only, rootDesktop.screens ?? []),
   );
@@ -159,17 +159,6 @@ export function RootDesktopPanel({
   }, [sendCommand]);
 
   useEffect(() => {
-    setViewerState(
-      initialDesktopViewerState(
-        rootDesktop.view_only,
-        rootDesktop.screens ?? [],
-      ),
-    );
-    setKeyboardOpen(false);
-    setKeyboardText('');
-  }, [rootDesktop.screens, rootDesktop.view_only]);
-
-  useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         sendCommand({ type: 'reconnect', force: true });
@@ -210,7 +199,7 @@ export function RootDesktopPanel({
         { backgroundColor: chrome.viewerBackground },
       ]}
     >
-      <WebView
+      <WebView<unknown>
         ref={webViewRef}
         allowsInlineMediaPlayback
         bounces={false}
@@ -653,7 +642,7 @@ function createDesktopControlStyles(chrome: DesktopChrome) {
       backgroundColor: chrome.viewerBackground,
     },
     overlay: {
-      ...StyleSheet.absoluteFillObject,
+      ...StyleSheet.absoluteFill,
       justifyContent: 'space-between',
       padding: 8,
     },

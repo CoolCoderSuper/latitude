@@ -5,7 +5,7 @@ import {
   Globe2,
   Terminal as TerminalIcon,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { PanResponder, View } from 'react-native';
 
 import type { LatitudePublicApi } from '../api';
@@ -58,16 +58,9 @@ export function ProjectScreen({
   );
   const filesPanelRef = useRef<FilesPanelHandle>(null);
 
-  useEffect(() => {
-    setVisitedTabs((current) => {
-      if (current.has(tab)) {
-        return current;
-      }
-      const next = new Set(current);
-      next.add(tab);
-      return next;
-    });
-  }, [tab]);
+  if (!visitedTabs.has(tab)) {
+    setVisitedTabs(new Set(visitedTabs).add(tab));
+  }
 
   const selectAdjacentTab = useCallback(
     (direction: number) => {
@@ -224,6 +217,7 @@ export function ProjectScreen({
         >
           {visitedTabs.has('files') && (
             <FilesPanel
+              key={JSON.stringify([session.baseUrl, project.name])}
               ref={filesPanelRef}
               active={active && tab === 'files'}
               api={api}

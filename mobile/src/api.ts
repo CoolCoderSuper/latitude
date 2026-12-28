@@ -2,6 +2,7 @@ import type {
   DesktopInfoResponse,
   CreateDeploymentSharePayload,
   DeploymentShare,
+  DiffLine,
   GitActionPayload,
   GitActionResponse,
   GitCommitResponse,
@@ -10,6 +11,7 @@ import type {
   LoginResponse,
   ProjectDetail,
   ProjectDirectoryResponse,
+  ProjectFileResponse,
   ProjectFileSearchKind,
   ProjectFileSearchResponse,
   ProjectListResponse,
@@ -207,10 +209,15 @@ export class LatitudePublicApi {
     );
   }
 
+  private filesPath(projectName: string, path?: string): string {
+    const query = path === undefined ? '' : `?path=${encodeURIComponent(path)}`;
+    return `${PUBLIC_API_PREFIX}/projects/${encodeURIComponent(projectName)}/files${query}`;
+  }
+
   rawFileUrl(projectName: string, path: string): string {
     return absoluteUrl(
       this.baseUrl,
-      `${PUBLIC_API_PREFIX}/projects/${encodeURIComponent(projectName)}/files?path=${encodeURIComponent(path)}&raw=true`,
+      `${this.filesPath(projectName, path)}&raw=true`,
     );
   }
 
@@ -220,10 +227,44 @@ export class LatitudePublicApi {
     signal?: AbortSignal,
   ): Promise<ProjectDirectoryResponse> {
     return this.get<ProjectDirectoryResponse>(
-      `${PUBLIC_API_PREFIX}/projects/${encodeURIComponent(projectName)}/files?path=${encodeURIComponent(path)}`,
+      this.filesPath(projectName, path),
       true,
       signal,
     );
+  }
+
+  async readFile(projectName: string, path: string, signal?: AbortSignal) {
+    const file = await this.get<ProjectFileResponse | ProjectDirectoryResponse>(
+      this.filesPath(projectName, path),
+      true,
+      signal,
+    );
+    if ('entries' in file) {
+      throw new LatitudeApiError(0, 'The selected path is now a folder.');
+    }
+    return file;
+  }
+
+  async highlightFile(
+    projectName: string,
+    path: string,
+    content: string,
+    signal?: AbortSignal,
+  ) {
+    return this.request<DiffLine[]>(this.filesPath(projectName), {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({ path, content }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  async saveFile(projectName: string, path: string, content: string) {
+    await this.request(this.filesPath(projectName), {
+      method: 'PUT',
+      body: JSON.stringify({ path, content }),
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 
   async searchFiles(
@@ -237,7 +278,7 @@ export class LatitudePublicApi {
       search_kind: searchKind,
     });
     return this.get<ProjectFileSearchResponse>(
-      `${PUBLIC_API_PREFIX}/projects/${encodeURIComponent(projectName)}/files?${params.toString()}`,
+      `${this.filesPath(projectName)}?${params.toString()}`,
       true,
       signal,
     );

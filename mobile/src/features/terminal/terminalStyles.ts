@@ -64,7 +64,7 @@ export function createTerminalStyles(colors: ThemeColors) {
       position: 'relative',
       backgroundColor: colors.background,
     },
-    frame: { ...StyleSheet.absoluteFillObject, opacity: 0, zIndex: 0 },
+    frame: { ...StyleSheet.absoluteFill, opacity: 0, zIndex: 0 },
     frameActive: { opacity: 1, zIndex: 1 },
   });
 }

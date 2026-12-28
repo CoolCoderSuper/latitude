@@ -188,13 +188,16 @@ export function DeploymentsPanel({
           ))}
         </View>
       )}
-      <ShareManagerModal
-        api={api}
-        baseUrl={baseUrl}
-        deployment={shareDeployment}
-        onClose={() => setShareDeployment(null)}
-        projectName={projectName}
-      />
+      {shareDeployment && (
+        <ShareManagerModal
+          key={shareDeployment.name}
+          api={api}
+          baseUrl={baseUrl}
+          deployment={shareDeployment}
+          onClose={() => setShareDeployment(null)}
+          projectName={projectName}
+        />
+      )}
     </ScrollView>
   );
 }

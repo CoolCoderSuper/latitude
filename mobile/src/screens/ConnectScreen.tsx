@@ -1,9 +1,10 @@
 import { CheckCircle2, Server, X } from 'lucide-react-native';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  type ScrollViewInstance,
   Text,
   TextInput,
   View,
@@ -31,11 +32,7 @@ export function ConnectScreen({
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const scrollRef = useRef<ScrollView>(null);
-
-  useEffect(() => {
-    setBaseUrl(initialBaseUrl);
-  }, [initialBaseUrl]);
+  const scrollRef = useRef<ScrollViewInstance>(null);
 
   const submit = useCallback(async () => {
     if (!baseUrl.trim() || !password) {

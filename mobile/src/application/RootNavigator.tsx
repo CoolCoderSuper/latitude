@@ -189,6 +189,7 @@ export function RootNavigator() {
         <Stack.Screen name="Connect">
           {({ navigation }) => (
             <ConnectScreen
+              key={rememberedBaseUrl}
               error={sessionError}
               initialBaseUrl={rememberedBaseUrl}
               onCancel={() => navigation.goBack()}

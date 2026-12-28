@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 import type { LatitudePublicApi } from '../../api';
 import { useResource, type RefreshMode } from '../../core/async/useResource';
@@ -127,22 +127,24 @@ export function useGitDiffController({
     [diff],
   );
 
-  useEffect(() => {
-    const availablePaths = new Set(unstaged.map((change) => change.path));
-    setSelectedPaths((current) => {
-      const next = new Set(
-        Array.from(current).filter((path) => availablePaths.has(path)),
-      );
-      return next.size === current.size ? current : next;
-    });
-    const availableStagedPaths = new Set(staged.map((change) => change.path));
-    setSelectedStagedPaths((current) => {
-      const next = new Set(
-        Array.from(current).filter((path) => availableStagedPaths.has(path)),
-      );
-      return next.size === current.size ? current : next;
-    });
-  }, [staged, unstaged]);
+  const [previousDiff, setPreviousDiff] = useState(diff);
+  if (previousDiff !== diff) {
+    setPreviousDiff(diff);
+    setSelectedPaths(
+      new Set(
+        unstaged
+          .map((change) => change.path)
+          .filter((path) => selectedPaths.has(path)),
+      ),
+    );
+    setSelectedStagedPaths(
+      new Set(
+        staged
+          .map((change) => change.path)
+          .filter((path) => selectedStagedPaths.has(path)),
+      ),
+    );
+  }
 
   const toggleSelected = useCallback((path: string) => {
     setSelectedPaths((current) => toggleSetValue(current, path));

@@ -106,6 +106,42 @@ describe('LatitudePublicApi', () => {
     );
   });
 
+  it('reads, highlights and saves a file using the authenticated project endpoint', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true }),
+    } as Response);
+    const api = new LatitudePublicApi('http://latitude', 'token');
+    const endpoint = 'http://latitude/__latitude/api/projects/demo%20app/files';
+    const path = 'src/a #1.ts';
+    const content = 'const value = "🧭";\r\n';
+    await api.readFile('demo app', path);
+    await api.highlightFile('demo app', path, content);
+    await api.saveFile('demo app', path, content);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      endpoint + '?path=src%2Fa%20%231.ts',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining(authHeaders('token')),
+      }),
+    );
+    for (const method of ['POST', 'PUT']) {
+      expect(fetchMock).toHaveBeenCalledWith(
+        endpoint,
+        expect.objectContaining({
+          method,
+          headers: expect.objectContaining({
+            ...authHeaders('token'),
+            'Content-Type': 'application/json',
+          }),
+          body: JSON.stringify({ path, content }),
+        }),
+      );
+    }
+  });
+
   it('reuses an unchanged diff and accepts servers without entity tags', async () => {
     const api = new LatitudePublicApi('http://latitude');
     const cache = {};

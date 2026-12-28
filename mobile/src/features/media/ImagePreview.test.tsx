@@ -18,7 +18,7 @@ jest.mock('expo-video', () => ({}));
 jest.mock('react-native-webview', () => {
   const { View } = jest.requireActual('react-native');
   return function MockWebView(props: object) {
-    return <View testID="web-view" {...props} />;
+    return <View testID="web-view" {...props} ref={null} />;
   };
 });
 
@@ -161,6 +161,17 @@ it('keeps the original deployment authentication, raw image and back button', as
 
 it('opens raw project pictures with escaped names, while editable SVGs keep the file editor', async () => {
   const api = new LatitudePublicApi(session.baseUrl, session.token);
+  jest.spyOn(api, 'readFile').mockResolvedValue({
+    name: 'icon.svg',
+    path: 'icon.svg',
+    content: '<svg/>',
+    media_type: 'image/svg+xml',
+    editable: true,
+    size: 6,
+    modified: null,
+    git_base_content: null,
+  });
+  jest.spyOn(api, 'highlightFile').mockResolvedValue([]);
   jest.spyOn(api, 'files').mockResolvedValue({
     path: '',
     entries: [
@@ -189,7 +200,8 @@ it('opens raw project pictures with escaped names, while editable SVGs keep the 
   });
   await act(async () => ref.current!.goBack());
   await fireEvent.press(await result.findByLabelText('Open file icon.svg'));
-  expect(result.getByTestId('web-view').props.source.uri).toContain(
-    '/_files?path=icon.svg',
-  );
+  expect(await result.findByText('<svg/>')).toBeTruthy();
+  expect(result.queryByTestId('web-view')).toBeNull();
+  expect(result.queryByLabelText('Open advanced editor')).toBeNull();
+  expect(result.getByText('Edit')).toBeTruthy();
 });

@@ -26,6 +26,14 @@
     "plugins": [
       "expo-secure-store",
       "expo-video",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "cmakeVersion": "3.31.6"
+          }
+        }
+      ],
       "./plugins/withCleartextTraffic"
     ]
   }

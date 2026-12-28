@@ -141,6 +141,18 @@ export type ProjectDirectoryResponse = {
   entries: ProjectFileEntry[];
 };
 
+export type ProjectFileResponse = {
+  path: string;
+  name: string;
+  content: string | null;
+  media_type: string;
+  editable: boolean;
+  binary?: boolean;
+  size: number;
+  modified: number | null;
+  git_base_content: string | null;
+};
+
 export type ProjectFileSearchKind = 'file' | 'grep';
 
 export type ProjectFileSearchResult = {

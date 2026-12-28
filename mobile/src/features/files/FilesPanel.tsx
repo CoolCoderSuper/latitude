@@ -4,7 +4,6 @@ import {
   useEffect,
   useImperativeHandle,
   useMemo,
-  useRef,
   useState,
 } from 'react';
 import { ChevronRight, FileText, Folder, Search } from 'lucide-react-native';
@@ -16,10 +15,8 @@ import {
   Text,
   View,
 } from 'react-native';
-import WebView from 'react-native-webview';
 
 import type { LatitudePublicApi } from '../../api';
-import { absoluteUrl, authHeaders } from '../../api';
 import {
   EmptyState,
   IconButton,
@@ -29,7 +26,7 @@ import {
 import { useRefreshControl, useTheme } from '../../theme';
 import type { SessionRecord } from '../../types';
 import { ImagePreview } from '../media/ImagePreview';
-import { editorOnlyScript } from './editorBridge';
+import { ProjectFileViewer } from './ProjectFileViewer';
 import { FileSearchPanel } from './FileSearchPanel';
 import { useFileBrowser } from './useFileBrowser';
 
@@ -48,8 +45,7 @@ export const FilesPanel = forwardRef<
   { active, api, onFolderNavigationChange, projectName, session },
   ref,
 ) {
-  const { colors, mode, styles } = useTheme();
-  const webViewRef = useRef<WebView>(null);
+  const { colors, styles } = useTheme();
   const {
     canGoBack,
     entries,
@@ -67,15 +63,6 @@ export const FilesPanel = forwardRef<
   const refreshControl = useRefreshControl(refresh);
   const [searchOpen, setSearchOpen] = useState(false);
   const nativeStyles = useMemo(() => createNativeStyles(colors), [colors]);
-  const editorScript = useMemo(
-    () => editorOnlyScript(mode, session.token),
-    [mode, session.token],
-  );
-
-  useEffect(() => {
-    webViewRef.current?.injectJavaScript(editorScript);
-  }, [editorScript]);
-
   const canNavigateBack = searchOpen || canGoBack;
   const navigateBack = useCallback(() => {
     if (searchOpen) {
@@ -133,31 +120,17 @@ export const FilesPanel = forwardRef<
         />
       );
     }
-    const locationQuery = new URLSearchParams({ path: selectedFile });
-    if (selectedLine) locationQuery.set('line', String(selectedLine));
-    if (selectedColumn) locationQuery.set('column', String(selectedColumn));
-    const uri = absoluteUrl(
-      session.baseUrl,
-      `/${encodeURIComponent(projectName)}/_files?${locationQuery.toString()}`,
-    );
     return (
-      <WebView
+      <ProjectFileViewer
         key={selectedFile}
-        ref={webViewRef}
-        injectedJavaScript={editorScript}
-        injectedJavaScriptBeforeContentLoaded={editorScript}
-        javaScriptEnabled
-        originWhitelist={['http://*', 'https://*']}
-        sharedCookiesEnabled
-        source={{
-          uri,
-          headers: {
-            ...authHeaders(session.token),
-            'X-Latitude-Theme': mode,
-          },
-        }}
-        startInLoadingState
-        style={[styles.webView, { backgroundColor: colors.background }]}
+        active={active}
+        api={api}
+        projectName={projectName}
+        session={session}
+        path={selectedFile}
+        line={selectedLine}
+        column={selectedColumn}
+        onSaved={refresh}
       />
     );
   }
@@ -225,7 +198,7 @@ export const FilesPanel = forwardRef<
         ListEmptyComponent={
           loading ? (
             <LoadingBlock label="Loading files" />
-          ) : error ? null : (
+          ) : error ? undefined : (
             <EmptyState title="This folder is empty" />
           )
         }

@@ -19,30 +19,34 @@ export function useTerminalSessions(target: TerminalTarget) {
   const [closingSessionId, setClosingSessionId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadSessions = useCallback(async () => {
-    setLoading(true);
-    setNotice(null);
-    try {
-      let nextSessions = (await target.listSessions()).sessions;
-      if (nextSessions.length === 0) {
-        nextSessions = [await target.createSession()];
-      }
-      setSessions(nextSessions);
-      setActiveSessionId((current) =>
-        nextSessions.some((item) => item.id === current)
-          ? current
-          : (nextSessions[0]?.id ?? null),
-      );
-    } catch (sessionError) {
-      setNotice(errorMessage(sessionError));
-    } finally {
-      setLoading(false);
-    }
-  }, [target]);
-
   useEffect(() => {
-    void loadSessions();
-  }, [loadSessions]);
+    let cancelled = false;
+    void target
+      .listSessions()
+      .then(async ({ sessions: listed }) => {
+        if (cancelled) return;
+        setNotice(null);
+        const nextSessions = listed.length
+          ? listed
+          : [await target.createSession()];
+        if (cancelled) return;
+        setSessions(nextSessions);
+        setActiveSessionId((current) =>
+          nextSessions.some((item) => item.id === current)
+            ? current
+            : (nextSessions[0]?.id ?? null),
+        );
+      })
+      .catch((sessionError) => {
+        if (!cancelled) setNotice(errorMessage(sessionError));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [target]);
 
   const createSession = useCallback(async () => {
     if (creating) {

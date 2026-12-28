@@ -41,14 +41,14 @@ export function ShareManagerModal({
 }: {
   api: LatitudePublicApi;
   baseUrl: string;
-  deployment: DeploymentSummary | null;
+  deployment: DeploymentSummary;
   onClose: () => void;
   projectName: string;
 }) {
   const { colors, styles } = useTheme();
   const shareStyles = useMemo(() => createShareManagerStyles(colors), [colors]);
   const [shares, setShares] = useState<DeploymentShare[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deletingToken, setDeletingToken] = useState<string | null>(null);
   const [password, setPassword] = useState('');
@@ -56,36 +56,29 @@ export function ShareManagerModal({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const loadShares = useCallback(async () => {
-    if (!deployment) {
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const allShares = await api.shares();
-      setShares(
-        allShares.filter(
-          (share) =>
-            share.project === projectName &&
-            share.deployment === deployment.name,
-        ),
-      );
-    } catch (loadError) {
-      setError(errorMessage(loadError));
-    } finally {
-      setLoading(false);
-    }
+  const loadShares = useCallback(() => {
+    return api
+      .shares()
+      .then((allShares) => {
+        setShares(
+          allShares.filter(
+            (share) =>
+              share.project === projectName &&
+              share.deployment === deployment.name,
+          ),
+        );
+      })
+      .catch((loadError) => {
+        setError(errorMessage(loadError));
+      })
+      .finally(() => {
+        setLoading(false);
+      });
   }, [api, deployment, projectName]);
 
   useEffect(() => {
-    if (deployment) {
-      setPassword('');
-      setExpirySeconds(null);
-      setSuccess(null);
-      void loadShares();
-    }
-  }, [deployment, loadShares]);
+    void loadShares();
+  }, [loadShares]);
 
   const activeShares = useMemo(
     () =>
@@ -96,7 +89,7 @@ export function ShareManagerModal({
   );
 
   const createShare = useCallback(async () => {
-    if (!deployment || saving) {
+    if (saving) {
       return;
     }
     setSaving(true);
@@ -170,14 +163,12 @@ export function ShareManagerModal({
       animationType="slide"
       onRequestClose={onClose}
       presentationStyle="pageSheet"
-      visible={deployment !== null}
+      visible
     >
       <SafeAreaView style={shareStyles.safeArea}>
         <View style={shareStyles.header}>
           <View style={shareStyles.titleWrap}>
-            <Text style={shareStyles.title}>
-              Share {deployment?.name ?? ''}
-            </Text>
+            <Text style={shareStyles.title}>Share {deployment.name}</Text>
             <Text style={shareStyles.subtitle}>{projectName}</Text>
           </View>
           <IconButton
@@ -255,7 +246,11 @@ export function ShareManagerModal({
                 compact
                 disabled={loading}
                 label="Refresh"
-                onPress={() => void loadShares()}
+                onPress={() => {
+                  setError(null);
+                  setLoading(true);
+                  void loadShares();
+                }}
                 variant="secondary"
               />
             </View>

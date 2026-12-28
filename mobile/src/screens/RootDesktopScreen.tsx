@@ -33,7 +33,15 @@ export function RootDesktopScreen({
         }
         title={rootDesktop.label}
       />
-      <RootDesktopPanel rootDesktop={rootDesktop} session={session} />
+      <RootDesktopPanel
+        key={JSON.stringify([
+          rootDesktop.href,
+          rootDesktop.view_only,
+          rootDesktop.screens,
+        ])}
+        rootDesktop={rootDesktop}
+        session={session}
+      />
     </View>
   );
 }

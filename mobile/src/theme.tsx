@@ -544,7 +544,7 @@ function createStyles(colors: ThemeColors) {
       position: 'relative',
     },
     tabPage: {
-      ...StyleSheet.absoluteFillObject,
+      ...StyleSheet.absoluteFill,
       flex: 1,
     },
     tabPageActive: {

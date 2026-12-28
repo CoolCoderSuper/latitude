@@ -22,14 +22,13 @@ export function useResource<T>(
     setError(null);
   }, []);
 
-  const refresh = useCallback(
+  const requestData = useCallback(
     async (mode: RefreshMode = 'manual') => {
       const requests = requestsRef.current;
       const automatic = mode !== 'manual';
       const request = requests.begin('load', automatic);
       if (!request) return;
 
-      if (!automatic) setError(null);
       try {
         const response = await load(request.controller.signal, mode);
         if (!requests.isCurrent(request)) return;
@@ -59,13 +58,27 @@ export function useResource<T>(
     [equal, load],
   );
 
+  const refresh = useCallback(
+    (mode: RefreshMode = 'manual') => {
+      if (mode === 'manual') setError(null);
+      return requestData(mode);
+    },
+    [requestData],
+  );
+
+  const [previousLoad, setPreviousLoad] = useState(() => load);
+  if (previousLoad !== load) {
+    setPreviousLoad(() => load);
+    setData(null);
+    setError(null);
+    setLoading(true);
+  }
+
   useEffect(() => {
     const requests = requestsRef.current;
-    setData(null);
-    setLoading(true);
-    void refresh();
+    void requestData();
     return () => requests.cancel();
-  }, [refresh]);
+  }, [requestData]);
 
   return { cancel, data, error, loading, refresh, setData };
 }

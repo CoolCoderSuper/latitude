@@ -1,13 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
-import {
-  LatitudeRequestCancelledError,
-  type LatitudePublicApi,
-} from '../../api';
-import { LatestRequestManager } from '../../core/async/latestRequest';
+import type { LatitudePublicApi } from '../../api';
 import type {
   ProjectFileSearchKind,
-  ProjectFileSearchResult,
+  ProjectFileSearchResponse,
 } from '../../types';
 import { errorMessage } from '../../utils/errors';
 
@@ -24,57 +20,47 @@ export function useFileSearch({
   query: string;
   searchKind: ProjectFileSearchKind;
 }) {
-  const [results, setResults] = useState<ProjectFileSearchResult[]>([]);
-  const [limited, setLimited] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const requestsRef = useRef(new LatestRequestManager());
+  const search = query.trim();
+  const request = useMemo(
+    () => ({ api, projectName, search, searchKind }),
+    [api, projectName, search, searchKind],
+  );
+  const [completed, setCompleted] = useState<{
+    request: typeof request;
+    response?: ProjectFileSearchResponse;
+    error?: string;
+  } | null>(null);
 
   useEffect(() => {
-    const requests = requestsRef.current;
-    const search = query.trim();
-    requests.cancel();
-    setError(null);
-
-    if (!search) {
-      setResults([]);
-      setLimited(false);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
+    if (!request.search) return;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      const request = requests.begin(`${projectName}:${searchKind}:${search}`);
-      if (!request) return;
-
-      void api
-        .searchFiles(projectName, search, searchKind, request.controller.signal)
+      void request.api
+        .searchFiles(
+          request.projectName,
+          request.search,
+          request.searchKind,
+          controller.signal,
+        )
         .then((response) => {
-          if (!requests.isCurrent(request)) return;
-          setResults(response.results ?? []);
-          setLimited(Boolean(response.limited));
+          if (!controller.signal.aborted) setCompleted({ request, response });
         })
-        .catch((searchError) => {
-          if (
-            requests.isCurrent(request) &&
-            !(searchError instanceof LatitudeRequestCancelledError)
-          ) {
-            setResults([]);
-            setLimited(false);
-            setError(errorMessage(searchError));
-          }
-        })
-        .finally(() => {
-          if (requests.finish(request)) setLoading(false);
+        .catch((cause) => {
+          if (!controller.signal.aborted)
+            setCompleted({ request, error: errorMessage(cause) });
         });
     }, SEARCH_DELAY_MS);
-
     return () => {
       clearTimeout(timer);
-      requests.cancel();
+      controller.abort();
     };
-  }, [api, projectName, query, searchKind]);
+  }, [request]);
 
-  return { error, limited, loading, results };
+  const current = completed?.request === request ? completed : null;
+  return {
+    error: current?.error ?? null,
+    limited: Boolean(current?.response?.limited),
+    loading: Boolean(search && !current),
+    results: current?.response?.results ?? [],
+  };
 }

@@ -47,10 +47,13 @@ export function ServersScreen({
   sessions: SessionRecord[];
 }) {
   const { colors, styles } = useTheme();
-  const [orderedSessions, setOrderedSessions] = useState(sessions);
+  const [dragSessions, setDragSessions] = useState<SessionRecord[] | null>(
+    null,
+  );
+  const orderedSessions = dragSessions ?? sessions;
   const [draggingBaseUrl, setDraggingBaseUrl] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const dragY = useRef(new Animated.Value(0)).current;
+  const [dragY] = useState(() => new Animated.Value(0));
   const dragSourceIndex = useRef(-1);
   const dropIndexRef = useRef<number | null>(null);
   const orderedSessionsRef = useRef(orderedSessions);
@@ -59,12 +62,6 @@ export function ServersScreen({
   useEffect(() => {
     orderedSessionsRef.current = orderedSessions;
   }, [orderedSessions]);
-
-  useEffect(() => {
-    if (!draggingBaseUrl) {
-      setOrderedSessions(sessions);
-    }
-  }, [draggingBaseUrl, sessions]);
 
   const confirmRemove = (baseUrl: string) => {
     const active = baseUrl === activeBaseUrl;
@@ -114,6 +111,7 @@ export function ServersScreen({
     dragSourceIndex.current = -1;
     dropIndexRef.current = null;
     setDraggingBaseUrl(null);
+    setDragSessions(null);
     setDropIndex(null);
   };
 
@@ -125,7 +123,6 @@ export function ServersScreen({
     if (sourceIndex >= 0 && targetIndex >= 0 && sourceIndex !== targetIndex) {
       const reorderedSessions = reorderSessions(list, sourceIndex, targetIndex);
       orderedSessionsRef.current = reorderedSessions;
-      setOrderedSessions(reorderedSessions);
       void onReorderServers(reorderedSessions);
     }
 
@@ -137,6 +134,7 @@ export function ServersScreen({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       onPanResponderGrant: () => {
+        setDragSessions(orderedSessionsRef.current);
         const index = orderedSessionsRef.current.findIndex(
           (item) => item.baseUrl === session.baseUrl,
         );
@@ -187,6 +185,8 @@ export function ServersScreen({
           <EmptyState title="No saved servers" />
         ) : (
           <View style={styles.serverManagerList}>
+            {/* PanResponder only reads the drag refs inside its gesture callbacks. */}
+            {/* eslint-disable-next-line react-hooks/refs */}
             {orderedSessions.map((session, index) => {
               const active = session.baseUrl === activeBaseUrl;
               const label = sessionLabel(session);
