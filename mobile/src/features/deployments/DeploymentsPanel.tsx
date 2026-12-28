@@ -27,7 +27,7 @@ export function DeploymentsPanel({
   deployments,
   onOpenViewer,
   onRefresh,
-  refreshing,
+  refreshError,
   projectName,
 }: {
   api: LatitudePublicApi;
@@ -36,7 +36,7 @@ export function DeploymentsPanel({
   deployments: DeploymentSummary[];
   onOpenViewer: (deployment: DeploymentSummary) => void;
   onRefresh: () => void | Promise<void>;
-  refreshing: boolean;
+  refreshError?: string;
   projectName: string;
 }) {
   const { colors, styles } = useTheme();
@@ -51,7 +51,7 @@ export function DeploymentsPanel({
     tone: 'error' | 'success';
   } | null>(null);
   const archived = archivedDeployments ?? [];
-  const refreshControl = useRefreshControl(refreshing, onRefresh);
+  const refreshControl = useRefreshControl(onRefresh);
 
   const setArchived = async (
     deployment: DeploymentSummary,
@@ -95,6 +95,7 @@ export function DeploymentsPanel({
       nestedScrollEnabled
       refreshControl={refreshControl}
     >
+      {refreshError && <InlineNotice text={refreshError} tone="error" />}
       {notice && <InlineNotice text={notice.text} tone={notice.tone} />}
       {deployments.length === 0 ? (
         <EmptyState title="No enabled deployments" />
@@ -131,7 +132,7 @@ export function DeploymentsPanel({
               />
               <IconButton
                 accessibilityLabel={`Archive ${deployment.name}`}
-                disabled={pendingDeployment === deployment.name}
+                disabled={pendingDeployment !== null}
                 icon={<Archive color={colors.muted} size={18} />}
                 onPress={() => confirmArchive(deployment)}
                 style={styles.deploymentShareButton}
@@ -178,7 +179,7 @@ export function DeploymentsPanel({
               </View>
               <IconButton
                 accessibilityLabel={`Restore ${deployment.name}`}
-                disabled={pendingDeployment === deployment.name}
+                disabled={pendingDeployment !== null}
                 icon={<ArchiveRestore color={colors.accent} size={18} />}
                 onPress={() => void setArchived(deployment, false)}
                 style={styles.deploymentShareButton}

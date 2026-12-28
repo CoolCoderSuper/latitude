@@ -23,6 +23,7 @@ import {
 } from '../../storage';
 import type { SessionRecord } from '../../types';
 import { errorMessage } from '../../utils/errors';
+import { upsertSession } from './sessionModel';
 
 type SessionContextValue = {
   booting: boolean;
@@ -151,9 +152,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
 
       const nextSession = { ...storedSession, deviceHostname: trimmedHostname };
-      setSessions(await saveSession(nextSession));
+      setSessions(
+        await saveSessionOrder(upsertSession(storedSessions, nextSession)),
+      );
       setSession((current) =>
-        current?.baseUrl === baseUrl ? nextSession : current,
+        current?.baseUrl === baseUrl && current.token === nextSession.token
+          ? nextSession
+          : current,
       );
     },
     [],

@@ -30,7 +30,7 @@ export function AppContent() {
 
   return (
     <Shell>
-      <RootNavigator />
+      <RootNavigator key={session.baseUrl} />
     </Shell>
   );
 }

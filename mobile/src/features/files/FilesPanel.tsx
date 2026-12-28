@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Search } from 'lucide-react-native';
+import { ChevronRight, FileText, Folder, Search } from 'lucide-react-native';
 import {
   BackHandler,
   FlatList,
@@ -26,8 +26,9 @@ import {
   InlineNotice,
   LoadingBlock,
 } from '../../components/ui';
-import { useTheme } from '../../theme';
+import { useRefreshControl, useTheme } from '../../theme';
 import type { SessionRecord } from '../../types';
+import { ImagePreview } from '../media/ImagePreview';
 import { editorOnlyScript } from './editorBridge';
 import { FileSearchPanel } from './FileSearchPanel';
 import { useFileBrowser } from './useFileBrowser';
@@ -57,11 +58,13 @@ export const FilesPanel = forwardRef<
     loading,
     openFile,
     path,
+    refresh,
     selectEntry,
     selectedFile,
     selectedLine,
     selectedColumn,
   } = useFileBrowser({ api, projectName });
+  const refreshControl = useRefreshControl(refresh);
   const [searchOpen, setSearchOpen] = useState(false);
   const nativeStyles = useMemo(() => createNativeStyles(colors), [colors]);
   const editorScript = useMemo(
@@ -115,6 +118,21 @@ export const FilesPanel = forwardRef<
   }
 
   if (selectedFile) {
+    // Keep editable formats like SVG and search results with line numbers in the editor.
+    if (
+      !selectedLine &&
+      /\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif)$/i.test(selectedFile)
+    ) {
+      return (
+        <ImagePreview
+          key={selectedFile}
+          uri={api.rawFileUrl(projectName, selectedFile)}
+          title={selectedFile}
+          token={session.token}
+          cachePolicy="none"
+        />
+      );
+    }
     const locationQuery = new URLSearchParams({ path: selectedFile });
     if (selectedLine) locationQuery.set('line', String(selectedLine));
     if (selectedColumn) locationQuery.set('column', String(selectedColumn));
@@ -144,18 +162,14 @@ export const FilesPanel = forwardRef<
     );
   }
 
-  if (loading && entries.length === 0) {
-    return (
-      <View style={styles.screenContent}>
-        <LoadingBlock label="Loading files" />
-      </View>
-    );
-  }
-
   return (
     <View style={nativeStyles.container}>
       <View style={nativeStyles.locationBar}>
-        <Text numberOfLines={1} style={nativeStyles.locationText}>
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="head"
+          style={nativeStyles.locationText}
+        >
           {path || 'Project files'}
         </Text>
         <IconButton
@@ -170,13 +184,17 @@ export const FilesPanel = forwardRef<
         </View>
       ) : null}
       <FlatList
+        key={path}
+        refreshControl={refreshControl}
         contentContainerStyle={
           entries.length === 0 ? nativeStyles.emptyList : nativeStyles.list
         }
-        data={entries}
+        data={loading ? [] : entries}
         keyExtractor={(item) => item.path}
         renderItem={({ item }) => (
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Open ${item.kind === 'directory' ? 'folder' : 'file'} ${item.name}`}
             onPress={() => {
               selectEntry(item);
             }}
@@ -185,16 +203,43 @@ export const FilesPanel = forwardRef<
               pressed && styles.pressed,
             ]}
           >
-            <Text numberOfLines={1} style={nativeStyles.rowText}>
+            {item.kind === 'directory' ? (
+              <Folder color={colors.accent} size={20} />
+            ) : (
+              <FileText color={colors.muted} size={19} />
+            )}
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="middle"
+              style={nativeStyles.rowText}
+            >
               {item.name}
             </Text>
+            {item.kind === 'directory' ? (
+              <ChevronRight color={colors.muted} size={17} />
+            ) : (
+              <Text style={nativeStyles.size}>{formatBytes(item.size)}</Text>
+            )}
           </Pressable>
         )}
-        ListEmptyComponent={<EmptyState title="This folder is empty" />}
+        ListEmptyComponent={
+          loading ? (
+            <LoadingBlock label="Loading files" />
+          ) : error ? null : (
+            <EmptyState title="This folder is empty" />
+          )
+        }
       />
     </View>
   );
 });
+
+function formatBytes(size: number) {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 ** 2) return `${(size / 1024).toFixed(1)} KB`;
+  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(1)} MB`;
+  return `${(size / 1024 ** 3).toFixed(1)} GB`;
+}
 
 function createNativeStyles(colors: ReturnType<typeof useTheme>['colors']) {
   return StyleSheet.create({
@@ -216,16 +261,23 @@ function createNativeStyles(colors: ReturnType<typeof useTheme>['colors']) {
       fontWeight: '900',
     },
     notice: { padding: 10 },
-    list: { padding: 8, gap: 4 },
+    list: { paddingBottom: 20 },
     emptyList: { flexGrow: 1, justifyContent: 'center', padding: 14 },
     row: {
-      minHeight: 46,
-      justifyContent: 'center',
+      minHeight: 50,
+      flexDirection: 'row',
+      gap: 12,
+      alignItems: 'center',
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: colors.border,
-      paddingHorizontal: 12,
+      paddingHorizontal: 16,
       backgroundColor: colors.surface,
     },
-    rowText: { color: colors.text, fontSize: 15, fontWeight: '700' },
+    rowText: { flex: 1, color: colors.text, fontSize: 15, fontWeight: '600' },
+    size: {
+      color: colors.softText,
+      fontSize: 12,
+      fontVariant: ['tabular-nums'],
+    },
   });
 }

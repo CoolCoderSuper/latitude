@@ -68,7 +68,7 @@ export function RootNavigator() {
   }, [colors, mode]);
 
   return (
-    <NavigationContainer key={session.baseUrl} theme={navigationTheme}>
+    <NavigationContainer theme={navigationTheme}>
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Home">
           {({ navigation }) => (

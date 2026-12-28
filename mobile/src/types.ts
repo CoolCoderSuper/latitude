@@ -194,6 +194,7 @@ export type GitFileChange = {
 
 export type GitDiffResponse = {
   repo_dir: string;
+  error?: string | null;
   unstaged_count: number;
   staged_count: number;
   additions: number;

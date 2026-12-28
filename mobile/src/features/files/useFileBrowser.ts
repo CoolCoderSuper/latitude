@@ -25,12 +25,12 @@ export function useFileBrowser({
   const requestsRef = useRef(new LatestRequestManager());
 
   const loadFolder = useCallback(
-    async (nextPath: string) => {
+    async (nextPath: string, showLoading = true) => {
       const request = requestsRef.current.begin(`${projectName}:${nextPath}`);
       if (!request) {
         return;
       }
-      setLoading(true);
+      setLoading(showLoading);
       setError(null);
       try {
         const response = await api.files(
@@ -93,9 +93,10 @@ export function useFileBrowser({
       setSelectedFile(filePath);
       setSelectedLine(line);
       setSelectedColumn(column);
-      void loadFolder(parts.join('/'));
+      const parent = parts.join('/');
+      if (parent !== path) void loadFolder(parent);
     },
-    [loadFolder],
+    [loadFolder, path],
   );
 
   const selectEntry = useCallback(
@@ -117,6 +118,7 @@ export function useFileBrowser({
     loading,
     openFile,
     path,
+    refresh: () => loadFolder(path, false),
     selectEntry,
     selectedFile,
     selectedLine,

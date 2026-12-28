@@ -83,16 +83,25 @@ export function useTheme() {
   return value;
 }
 
-export function useRefreshControl(
-  refreshing: boolean,
-  onRefresh: () => void | Promise<void>,
-) {
+export function useRefreshControl(onRefresh: () => void | Promise<void>) {
   const { colors } = useTheme();
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Only a gesture should start the native pull indicator.
+  const handlePull = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <RefreshControl
       colors={[colors.accent]}
-      onRefresh={onRefresh}
+      onRefresh={handlePull}
       progressBackgroundColor={colors.surface}
       refreshing={refreshing}
       tintColor={colors.accent}
@@ -232,9 +241,54 @@ function createStyles(colors: ThemeColors) {
       gap: 8,
     },
     screenContent: {
-      gap: 14,
+      gap: 12,
       padding: 14,
       paddingBottom: 30,
+    },
+    shortcutRow: {
+      flexDirection: 'row',
+      gap: 10,
+    },
+    shortcut: {
+      flex: 1,
+      minHeight: 48,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 10,
+      paddingHorizontal: 8,
+      paddingVertical: 8,
+      backgroundColor: colors.surface,
+    },
+    shortcutLabel: {
+      flexShrink: 1,
+      fontSize: 14,
+      fontWeight: '700',
+      color: colors.text,
+    },
+    projectSearch: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      minHeight: 46,
+      paddingHorizontal: 12,
+      gap: 8,
+      borderWidth: 1,
+      borderRadius: 10,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+    },
+    projectSearchInput: {
+      flex: 1,
+      color: colors.text,
+      fontSize: 15,
+      paddingVertical: 10,
+    },
+    clearFilter: {
+      borderWidth: 0,
+      marginRight: -10,
     },
     serverSwitcher: {
       alignItems: 'center',
@@ -259,6 +313,7 @@ function createStyles(colors: ThemeColors) {
     },
     serverPillText: {
       minWidth: 0,
+      flexShrink: 1,
       color: colors.text,
       fontSize: 13,
       fontWeight: '900',
@@ -293,17 +348,6 @@ function createStyles(colors: ThemeColors) {
       borderColor: colors.accent,
       opacity: 0.94,
     },
-    serverManagerIcon: {
-      width: 38,
-      height: 38,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: 8,
-      backgroundColor: colors.panel,
-    },
-    serverManagerIconActive: {
-      backgroundColor: colors.accent,
-    },
     serverManagerBody: {
       flex: 1,
       minWidth: 0,
@@ -320,9 +364,7 @@ function createStyles(colors: ThemeColors) {
       fontWeight: '700',
     },
     serverManagerActions: {
-      width: 150,
       flexDirection: 'row',
-      flexWrap: 'wrap',
       alignItems: 'center',
       justifyContent: 'flex-end',
       gap: 8,
@@ -440,8 +482,9 @@ function createStyles(colors: ThemeColors) {
       fontWeight: '600',
     },
     gitDirtyBadge: {
-      flexShrink: 0,
+      marginTop: 5,
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       gap: 7,
     },
@@ -467,8 +510,9 @@ function createStyles(colors: ThemeColors) {
     },
     segmented: {
       flexDirection: 'row',
-      gap: 8,
-      padding: 10,
+      gap: 4,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
       borderBottomWidth: 1,
       borderBottomColor: colors.border,
       backgroundColor: colors.surface,
@@ -476,24 +520,20 @@ function createStyles(colors: ThemeColors) {
     segmentButton: {
       flex: 1,
       minWidth: 0,
-      minHeight: 42,
-      flexDirection: 'row',
+      minHeight: 52,
+      paddingVertical: 6,
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 6,
-      borderWidth: 1,
-      borderColor: colors.border,
+      gap: 4,
       borderRadius: 8,
-      backgroundColor: colors.panel,
     },
     segmentButtonActive: {
-      borderColor: colors.accent,
       backgroundColor: colors.accent,
     },
     segmentText: {
       color: colors.text,
-      fontSize: 13,
-      fontWeight: '900',
+      fontSize: 12,
+      fontWeight: '700',
     },
     segmentTextActive: {
       color: colors.onAccent,
@@ -532,7 +572,7 @@ function createStyles(colors: ThemeColors) {
       backgroundColor: colors.accent,
     },
     buttonCompact: {
-      minHeight: 40,
+      minHeight: 44,
       alignSelf: 'flex-start',
       paddingHorizontal: 12,
     },
@@ -563,8 +603,8 @@ function createStyles(colors: ThemeColors) {
       color: colors.muted,
     },
     iconButton: {
-      width: 42,
-      height: 42,
+      width: 44,
+      height: 44,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1,
@@ -703,14 +743,14 @@ function createStyles(colors: ThemeColors) {
     fileSummaryMain: {
       flex: 1,
       minWidth: 0,
-      minHeight: 34,
+      minHeight: 44,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
     },
     fileSelect: {
-      width: 24,
-      height: 24,
+      width: 28,
+      height: 28,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 2,
@@ -729,8 +769,8 @@ function createStyles(colors: ThemeColors) {
       gap: 4,
     },
     fileRowAction: {
-      minHeight: 30,
-      flexDirection: 'row',
+      minHeight: 44,
+      minWidth: 44,
       alignItems: 'center',
       justifyContent: 'center',
       gap: 4,
@@ -743,14 +783,6 @@ function createStyles(colors: ThemeColors) {
     },
     fileRowActionDisabled: {
       backgroundColor: colors.muted,
-    },
-    fileRowActionText: {
-      color: colors.onAccent,
-      fontSize: 12,
-      fontWeight: '900',
-    },
-    fileRowDangerActionText: {
-      color: colors.danger,
     },
     statusBadge: {
       minWidth: 32,

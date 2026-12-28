@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronDown, ChevronRight } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import type { LatitudePublicApi } from '../api';
@@ -12,8 +12,8 @@ import {
 } from '../components/ui';
 import { DiffBlock } from '../features/git/DiffSection';
 import { useRefreshControl, useTheme } from '../theme';
-import type { GitCommitResponse, GitFileDiff } from '../types';
-import { errorMessage } from '../utils/errors';
+import type { GitFileDiff } from '../types';
+import { useResource } from '../core/async/useResource';
 import { appendDeviceHostname } from '../utils/headers';
 
 export function GitCommitScreen({
@@ -30,26 +30,12 @@ export function GitCommitScreen({
   projectName: string;
 }) {
   const { colors, styles } = useTheme();
-  const [commit, setCommit] = useState<GitCommitResponse | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadCommit = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setCommit(await api.gitCommit(projectName, hash));
-    } catch (loadError) {
-      setError(errorMessage(loadError));
-    } finally {
-      setLoading(false);
-    }
-  }, [api, hash, projectName]);
-
-  useEffect(() => {
-    void loadCommit();
-  }, [loadCommit]);
+  const loadCommit = useCallback(
+    (signal: AbortSignal) => api.gitCommit(projectName, hash, signal),
+    [api, hash, projectName],
+  );
+  const { data: commit, loading, error, refresh } = useResource(loadCommit);
 
   const toggleFile = useCallback((path: string) => {
     setExpanded((current) => {
@@ -79,9 +65,9 @@ export function GitCommitScreen({
       <ScrollView
         contentContainerStyle={styles.screenContent}
         nestedScrollEnabled
-        refreshControl={useRefreshControl(loading, loadCommit)}
+        refreshControl={useRefreshControl(refresh)}
       >
-        {error && <InlineNotice text={error} tone="error" />}
+        {error && <InlineNotice text={error.message} tone="error" />}
         {loading && !commit ? (
           <LoadingBlock label="Loading commit" />
         ) : commit ? (
@@ -120,7 +106,7 @@ export function GitCommitScreen({
             )}
           </>
         ) : (
-          <EmptyState title="Commit unavailable" />
+          !error && <EmptyState title="Commit unavailable" />
         )}
       </ScrollView>
     </View>

@@ -27,7 +27,7 @@ export function ScreenHeader({
   return (
     <View style={styles.header}>
       <View style={styles.headerTop}>
-        {left ?? <View style={styles.headerSide} />}
+        {left}
         <View style={styles.headerTextWrap}>
           <Text numberOfLines={1} style={styles.headerTitle}>
             {title}
@@ -166,8 +166,9 @@ export function SegmentButton({
 
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole="tab"
       accessibilityState={{ selected: active }}
+      accessibilityLabel={label}
       onPress={onPress}
       style={({ pressed }) => [
         styles.segmentButton,
@@ -178,6 +179,8 @@ export function SegmentButton({
       {icon}
       <Text
         numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.8}
         style={[styles.segmentText, active && styles.segmentTextActive]}
       >
         {label}

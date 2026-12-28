@@ -57,7 +57,6 @@ describe('DeploymentsPanel', () => {
         onOpenViewer={jest.fn()}
         onRefresh={onRefresh}
         projectName="demo"
-        refreshing={false}
       />,
     );
 
@@ -90,7 +89,6 @@ describe('DeploymentsPanel', () => {
         onOpenViewer={jest.fn()}
         onRefresh={jest.fn()}
         projectName="demo"
-        refreshing={false}
       />,
     );
 

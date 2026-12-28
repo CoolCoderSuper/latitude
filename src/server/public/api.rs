@@ -5,7 +5,7 @@ use axum::{
     Json,
     body::{Body, to_bytes},
     extract::{Path as AxumPath, Query, State},
-    http::{Method, Request, Response, StatusCode, header},
+    http::{HeaderMap, Method, Request, Response, StatusCode, header},
     response::IntoResponse,
 };
 use futures_util::{StreamExt, stream};
@@ -30,10 +30,10 @@ use super::{
             PUBLIC_API_PROJECTS_PATH,
         },
         git::{
-            GitAction, GitCommandExecution, PublicGitActionResponse, collect_project_diff,
-            collect_project_git_commit, collect_project_git_history, execute_git_action,
-            parse_public_git_action_payload, public_commit_response, public_diff_response,
-            public_history_response,
+            GitAction, GitCommandExecution, GitDiffReport, PublicGitActionResponse,
+            collect_project_diff, collect_project_git_commit, collect_project_git_history,
+            execute_git_action, parse_public_git_action_payload, public_commit_response,
+            public_diff_response, public_history_response,
         },
         response::{ApiError, json_error, plain_response},
     },
@@ -434,11 +434,33 @@ fn project_needs_git_status(
 pub(in crate::server) async fn public_api_get_project_diff(
     AxumPath(project): AxumPath<String>,
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let project_config = enabled_project(&state, &project).await?;
 
     let report = collect_project_diff(&project_config.project_dir).await;
-    Ok(Json(public_diff_response(report)))
+    Ok(diff_response(report, &headers))
+}
+
+fn diff_response(report: GitDiffReport, headers: &HeaderMap) -> Response<Body> {
+    // Check the snapshot before generating syntax highlighting for every file.
+    let tag = report.entity_tag();
+    let unchanged = headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|value| value.as_bytes() == tag.as_bytes());
+    let response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(public_diff_response(report)).into_response()
+    };
+    (
+        [
+            (header::ETAG, tag.as_str()),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        response,
+    )
+        .into_response()
 }
 
 pub(in crate::server) async fn public_api_get_project_git_history(
@@ -535,7 +557,40 @@ mod tests {
 
     use crate::storage::WorktreeRecord;
 
-    use super::project_needs_git_status;
+    use super::{
+        GitDiffReport, HeaderMap, StatusCode, diff_response, header, project_needs_git_status,
+    };
+
+    #[tokio::test]
+    async fn diff_validation_skips_unchanged_payloads_and_returns_changed_status() {
+        let mut report = GitDiffReport {
+            repositories: vec![],
+            selected_repository: String::new(),
+            repo_dir: PathBuf::from("demo"),
+            status: Default::default(),
+            error: None,
+            file_changes: vec![],
+        };
+        let mut headers = HeaderMap::new();
+        let first = diff_response(report.clone(), &headers);
+        assert_eq!(first.status(), StatusCode::OK);
+        let tag = first.headers()[header::ETAG].clone();
+        headers.insert(header::IF_NONE_MATCH, tag.clone());
+        let same = diff_response(report.clone(), &headers);
+        assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(same.headers()[header::ETAG], tag);
+        assert!(
+            axum::body::to_bytes(same.into_body(), 0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        report.status.ahead = 1;
+        let changed = diff_response(report, &headers);
+        assert_eq!(changed.status(), StatusCode::OK);
+        assert_ne!(changed.headers()[header::ETAG], tag);
+    }
 
     #[test]
     fn skips_git_status_for_archived_worktrees() {

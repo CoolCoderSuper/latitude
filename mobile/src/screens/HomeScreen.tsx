@@ -5,8 +5,10 @@ import {
   FolderOpen,
   GitBranch,
   Monitor,
+  Search,
   Server,
   Terminal as TerminalIcon,
+  X,
 } from 'lucide-react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useCallback, useMemo, useState } from 'react';
@@ -16,6 +18,7 @@ import {
   Pressable,
   ScrollView,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 
@@ -28,6 +31,7 @@ import {
   ScreenHeader,
 } from '../components/ui';
 import { useRefreshControl, useTheme } from '../theme';
+import type { RefreshMode } from '../core/async/useResource';
 import { useActivePolling } from '../core/lifecycle/useActivePolling';
 import { sessionLabel } from '../core/session/sessionModel';
 import { groupProjects } from '../features/projects/projectGroups';
@@ -68,11 +72,7 @@ export function HomeScreen({
     name: string,
     archived: boolean,
   ) => void | Promise<void>;
-  onRefresh: (
-    fetchRemote?: boolean,
-    quiet?: boolean,
-    autoRefresh?: boolean,
-  ) => void | Promise<void>;
+  onRefresh: (mode?: RefreshMode) => Promise<void>;
   onSwitchServer: (baseUrl: string) => void | Promise<void>;
   projects: ProjectSummary[];
   rootDesktop: RootDesktopLink | null;
@@ -81,23 +81,28 @@ export function HomeScreen({
 }) {
   const { colors, styles } = useTheme();
   const isFocused = useIsFocused();
-  const refreshControl = useRefreshControl(loading, onRefresh);
+  const refreshControl = useRefreshControl(onRefresh);
   const [showArchived, setShowArchived] = useState(false);
-  const activeProjects = projects.filter(
-    (project) => !project.worktree?.archived,
-  );
-  const archivedProjects = projects.filter(
-    (project) => project.worktree?.archived,
-  );
-  const activeProjectGroups = useMemo(
-    () => groupProjects(activeProjects, projects),
-    [activeProjects, projects],
-  );
+  const [query, setQuery] = useState('');
+  const filter = query.trim().toLowerCase();
+  const { activeProjectGroups, archivedProjects } = useMemo(() => {
+    const matches = filter
+      ? projects.filter(({ name, worktree }) =>
+          [name, worktree?.branch, worktree?.path].some((value) =>
+            value?.toLowerCase().includes(filter),
+          ),
+        )
+      : projects;
+    const active = matches.filter((project) => !project.worktree?.archived);
+    return {
+      activeProjectGroups: groupProjects(active, projects),
+      archivedProjects: matches.filter((project) => project.worktree?.archived),
+    };
+  }, [filter, projects]);
 
   useActivePolling({
     enabled: isFocused,
-    onLocalRefresh: () => onRefresh(false, true, true),
-    onRemoteRefresh: () => onRefresh(true, true, true),
+    onRefresh,
   });
 
   const switchAdjacentServer = useCallback(
@@ -160,6 +165,8 @@ export function HomeScreen({
       <ScrollView
         {...serverSwipeResponder.panHandlers}
         contentContainerStyle={styles.screenContent}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         refreshControl={refreshControl}
       >
         {serverSessions.length > 1 && (
@@ -174,6 +181,8 @@ export function HomeScreen({
               return (
                 <Pressable
                   accessibilityLabel={`Switch to ${label}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
                   disabled={active}
                   key={serverSession.baseUrl}
                   onPress={() => {
@@ -203,47 +212,65 @@ export function HomeScreen({
             })}
           </ScrollView>
         )}
-        <View style={styles.list}>
+        <View style={styles.shortcutRow}>
           {rootDesktop && (
             <Pressable
+              accessibilityRole="button"
+              accessibilityHint={rootDesktop.description}
               onPress={onOpenRootDesktop}
               style={({ pressed }) => [
-                styles.projectCard,
+                styles.shortcut,
                 pressed && styles.pressed,
               ]}
             >
-              <View style={styles.cardIcon}>
-                <Monitor color={colors.accent} size={21} />
-              </View>
-              <View style={styles.cardBody}>
-                <Text style={styles.cardTitle}>{rootDesktop.label}</Text>
-                <Text style={styles.cardMeta}>{rootDesktop.description}</Text>
-              </View>
-              <ChevronRight color={colors.muted} size={20} />
+              <Monitor color={colors.accent} size={19} />
+              <Text style={styles.shortcutLabel}>{rootDesktop.label}</Text>
             </Pressable>
           )}
           <Pressable
+            accessibilityRole="button"
+            accessibilityHint={rootTerminal.description}
             onPress={onOpenRootTerminal}
             style={({ pressed }) => [
-              styles.projectCard,
+              styles.shortcut,
               pressed && styles.pressed,
             ]}
           >
-            <View style={styles.cardIcon}>
-              <TerminalIcon color={colors.accent} size={21} />
-            </View>
-            <View style={styles.cardBody}>
-              <Text style={styles.cardTitle}>{rootTerminal.label}</Text>
-              <Text style={styles.cardMeta}>{rootTerminal.description}</Text>
-            </View>
-            <ChevronRight color={colors.muted} size={20} />
+            <TerminalIcon color={colors.accent} size={19} />
+            <Text style={styles.shortcutLabel}>{rootTerminal.label}</Text>
           </Pressable>
         </View>
+        {(projects.length > 1 || query.length > 0) && (
+          <View style={styles.projectSearch}>
+            <Search color={colors.muted} size={18} />
+            <TextInput
+              accessibilityLabel="Filter projects and worktrees"
+              autoCapitalize="none"
+              autoCorrect={false}
+              onChangeText={setQuery}
+              placeholder="Filter projects and worktrees"
+              placeholderTextColor={colors.muted}
+              returnKeyType="search"
+              style={styles.projectSearchInput}
+              value={query}
+            />
+            {query.length > 0 && (
+              <IconButton
+                accessibilityLabel="Clear filter"
+                icon={<X color={colors.text} size={17} />}
+                onPress={() => setQuery('')}
+                style={styles.clearFilter}
+              />
+            )}
+          </View>
+        )}
         {error && <InlineNotice tone="error" text={error} />}
         {loading && projects.length === 0 ? (
           <LoadingBlock label="Loading projects" />
-        ) : activeProjects.length === 0 && archivedProjects.length === 0 ? (
-          <EmptyState title="No enabled projects" />
+        ) : projects.length === 0 ? (
+          !error && <EmptyState title="No enabled projects" />
+        ) : !activeProjectGroups.length && !archivedProjects.length ? (
+          <EmptyState title="No matching projects or worktrees" />
         ) : (
           <View style={styles.list}>
             {activeProjectGroups.map((group) =>
@@ -251,7 +278,9 @@ export function HomeScreen({
                 <View key={group.key} style={styles.worktreeGroup}>
                   <View style={styles.worktreeGroupHeader}>
                     <GitBranch color={colors.accent} size={18} />
-                    <Text style={styles.worktreeGroupTitle}>{group.label}</Text>
+                    <Text numberOfLines={1} style={styles.worktreeGroupTitle}>
+                      {group.label}
+                    </Text>
                     <Text style={styles.worktreeGroupCount}>
                       {group.projects.length} worktrees
                     </Text>
@@ -334,6 +363,7 @@ function ProjectCard({
   return (
     <View style={styles.projectCard}>
       <Pressable
+        accessibilityRole="button"
         onPress={() => onOpen(project.name)}
         style={({ pressed }) => [styles.projectOpen, pressed && styles.pressed]}
       >
@@ -341,46 +371,69 @@ function ProjectCard({
           <FolderOpen color={colors.accent} size={21} />
         </View>
         <View style={styles.cardBody}>
-          <Text style={styles.cardTitle}>{label}</Text>
-          <Text numberOfLines={1} style={styles.cardMeta}>
+          <Text
+            numberOfLines={2}
+            ellipsizeMode="middle"
+            style={styles.cardTitle}
+          >
+            {label}
+          </Text>
+          <Text
+            numberOfLines={1}
+            ellipsizeMode="middle"
+            style={styles.cardMeta}
+          >
             {project.worktree?.discovered
               ? project.worktree.path
               : project.summary}
           </Text>
+          {(project.git_dirty ||
+            project.git_ahead > 0 ||
+            project.git_behind > 0) && (
+            <View style={styles.gitDirtyBadge}>
+              {project.git_dirty && (
+                <>
+                  {project.git_additions > 0 && (
+                    <Text
+                      accessibilityLabel={`${project.git_additions} additions`}
+                      style={styles.gitAdditionsText}
+                    >
+                      +{project.git_additions}
+                    </Text>
+                  )}
+                  {project.git_deletions > 0 && (
+                    <Text
+                      accessibilityLabel={`${project.git_deletions} deletions`}
+                      style={styles.gitDeletionsText}
+                    >
+                      -{project.git_deletions}
+                    </Text>
+                  )}
+                  {project.git_additions === 0 &&
+                    project.git_deletions === 0 && (
+                      <Text style={styles.gitAdditionsText}>changed</Text>
+                    )}
+                </>
+              )}
+              {project.git_behind > 0 && (
+                <Text
+                  accessibilityLabel={`${project.git_behind} to pull`}
+                  style={styles.gitBehindText}
+                >
+                  ↓{project.git_behind}
+                </Text>
+              )}
+              {project.git_ahead > 0 && (
+                <Text
+                  accessibilityLabel={`${project.git_ahead} to push`}
+                  style={styles.gitAheadText}
+                >
+                  ↑{project.git_ahead}
+                </Text>
+              )}
+            </View>
+          )}
         </View>
-        {(project.git_dirty ||
-          project.git_ahead > 0 ||
-          project.git_behind > 0) && (
-          <View
-            accessibilityLabel="Git working tree and remote status"
-            accessible
-            style={styles.gitDirtyBadge}
-          >
-            {project.git_dirty && (
-              <>
-                {project.git_additions > 0 && (
-                  <Text style={styles.gitAdditionsText}>
-                    +{project.git_additions}
-                  </Text>
-                )}
-                {project.git_deletions > 0 && (
-                  <Text style={styles.gitDeletionsText}>
-                    -{project.git_deletions}
-                  </Text>
-                )}
-                {project.git_additions === 0 && project.git_deletions === 0 && (
-                  <Text style={styles.gitAdditionsText}>changed</Text>
-                )}
-              </>
-            )}
-            {project.git_behind > 0 && (
-              <Text style={styles.gitBehindText}>↓{project.git_behind}</Text>
-            )}
-            {project.git_ahead > 0 && (
-              <Text style={styles.gitAheadText}>↑{project.git_ahead}</Text>
-            )}
-          </View>
-        )}
         <ChevronRight color={colors.muted} size={20} />
       </Pressable>
       {project.worktree?.discovered && (

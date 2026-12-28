@@ -2,6 +2,12 @@ import { StyleSheet } from 'react-native';
 
 export const viewerStyles = StyleSheet.create({
   viewer: { flex: 1, backgroundColor: '#050505' },
+  imageViewport: {
+    flex: 1,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   media: { flex: 1, width: '100%', backgroundColor: '#050505' },
   statusOverlay: {
     ...StyleSheet.absoluteFillObject,

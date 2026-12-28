@@ -93,11 +93,12 @@ export function DiffPanel({
     [runAction],
   );
 
-  const refreshControl = useRefreshControl(loading, loadDiff);
+  const refreshControl = useRefreshControl(loadDiff);
 
   return (
     <ScrollView
       contentContainerStyle={styles.screenContent}
+      keyboardShouldPersistTaps="handled"
       nestedScrollEnabled
       refreshControl={refreshControl}
     >
@@ -241,7 +242,7 @@ export function DiffPanel({
 
       {loading ? (
         <LoadingBlock label="Loading code changes" />
-      ) : diff ? (
+      ) : diff && !diff.error ? (
         <>
           <DiffSection
             changes={unstaged}
@@ -282,7 +283,7 @@ export function DiffPanel({
           />
         </>
       ) : (
-        <EmptyState title="No diff available" />
+        !notice && <EmptyState title="No diff available" />
       )}
     </ScrollView>
   );

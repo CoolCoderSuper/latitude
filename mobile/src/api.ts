@@ -24,6 +24,9 @@ import type {
 const PUBLIC_API_PREFIX = '/__latitude/api';
 const REQUEST_TIMEOUT_MS = 45_000;
 
+// Owned by the screen, so closing a large diff also releases its highlighted lines.
+type ResponseCache<T> = { entry?: { etag: string; data: T } };
+
 export class LatitudeApiError extends Error {
   status: number;
 
@@ -172,26 +175,42 @@ export class LatitudePublicApi {
   async diff(
     projectName: string,
     signal?: AbortSignal,
+    cache?: ResponseCache<GitDiffResponse>,
   ): Promise<GitDiffResponse> {
-    return this.get<GitDiffResponse>(
+    return this.request<GitDiffResponse>(
       `${PUBLIC_API_PREFIX}/projects/${encodeURIComponent(projectName)}/diff`,
-      true,
-      signal,
+      { method: 'GET', signal },
+      cache,
     );
   }
 
-  async gitHistory(projectName: string): Promise<GitHistoryResponse> {
+  async gitHistory(
+    projectName: string,
+    signal?: AbortSignal,
+  ): Promise<GitHistoryResponse> {
     return this.get<GitHistoryResponse>(
       `${PUBLIC_API_PREFIX}/projects/${encodeURIComponent(projectName)}/diff/history`,
+      true,
+      signal,
     );
   }
 
   async gitCommit(
     projectName: string,
     hash: string,
+    signal?: AbortSignal,
   ): Promise<GitCommitResponse> {
     return this.get<GitCommitResponse>(
       `${PUBLIC_API_PREFIX}/projects/${encodeURIComponent(projectName)}/diff/history/${encodeURIComponent(hash)}`,
+      true,
+      signal,
+    );
+  }
+
+  rawFileUrl(projectName: string, path: string): string {
+    return absoluteUrl(
+      this.baseUrl,
+      `${PUBLIC_API_PREFIX}/projects/${encodeURIComponent(projectName)}/files?path=${encodeURIComponent(path)}&raw=true`,
     );
   }
 
@@ -227,11 +246,13 @@ export class LatitudePublicApi {
   async runGitAction(
     projectName: string,
     payload: GitActionPayload,
+    signal?: AbortSignal,
   ): Promise<GitActionResponse> {
     return this.request<GitActionResponse>(
       `${PUBLIC_API_PREFIX}/projects/${encodeURIComponent(projectName)}/diff`,
       {
         method: 'PATCH',
+        signal,
         body: JSON.stringify(payload),
         headers: {
           'Content-Type': 'application/json',
@@ -343,6 +364,7 @@ export class LatitudePublicApi {
   private async request<T>(
     path: string,
     options: RequestInit & { includeAuth?: boolean } = {},
+    cache?: ResponseCache<T>,
   ): Promise<T> {
     if (!this.baseUrl) {
       throw new LatitudeApiError(0, 'Latitude URL is required.');
@@ -361,6 +383,8 @@ export class LatitudePublicApi {
     if (includeAuth && this.token) {
       Object.assign(headers, authHeaders(this.token));
     }
+    const cached = cache?.entry;
+    if (cached) headers['If-None-Match'] = cached.etag;
 
     const url = absoluteUrl(this.baseUrl, path);
     const controller = new AbortController();
@@ -384,6 +408,7 @@ export class LatitudePublicApi {
         headers,
         signal: controller.signal,
       });
+      if (response.status === 304 && cached) return cached.data;
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
         throw new LatitudeApiError(
@@ -392,6 +417,16 @@ export class LatitudePublicApi {
             ? payload.error
             : `Latitude returned ${response.status}.`,
         );
+      }
+      if (payload === null && response.status !== 204) {
+        throw new LatitudeApiError(
+          response.status,
+          'Latitude returned an invalid response.',
+        );
+      }
+      if (cache && !controller.signal.aborted) {
+        const etag = response.headers.get('ETag');
+        cache.entry = etag ? { etag, data: payload } : undefined;
       }
       return payload as T;
     } catch (error) {

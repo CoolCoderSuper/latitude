@@ -1,9 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import {
-  LatitudeRequestCancelledError,
-  type LatitudePublicApi,
-} from '../../api';
+import type { LatitudePublicApi } from '../../api';
+import { useResource, type RefreshMode } from '../../core/async/useResource';
 import { useActivePolling } from '../../core/lifecycle/useActivePolling';
 import type { GitActionPayload, GitDiffResponse } from '../../types';
 import { errorMessage } from '../../utils/errors';
@@ -22,13 +20,11 @@ export function useGitDiffController({
   api: LatitudePublicApi;
   projectName: string;
 }) {
-  const [diff, setDiff] = useState<GitDiffResponse | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [selectedStagedPaths, setSelectedStagedPaths] = useState<Set<string>>(
     new Set(),
   );
-  const [loading, setLoading] = useState(true);
   const [pendingActionKeys, setPendingActionKeys] = useState<Set<string>>(
     new Set(),
   );
@@ -37,76 +33,43 @@ export function useGitDiffController({
   const [noticeTone, setNoticeTone] = useState<'success' | 'error'>('success');
   const pendingActionKeysRef = useRef<Set<string>>(new Set());
   const actionQueue = useRef<Promise<void>>(Promise.resolve());
-  const refreshPending = useRef(false);
-  const refreshControllerRef = useRef<AbortController | null>(null);
-
-  const loadDiff = useCallback(
-    async (showLoading = true) => {
-      if (refreshPending.current) {
-        return;
+  const load = useMemo(() => {
+    const cache = {};
+    return async (
+      signal: AbortSignal,
+      mode: RefreshMode,
+    ): Promise<GitDiffResponse> => {
+      if (mode === 'remote') {
+        const response = await api.runGitAction(
+          projectName,
+          { action: 'fetch' },
+          signal,
+        );
+        return response.diff;
       }
-      refreshPending.current = true;
-      const controller = new AbortController();
-      refreshControllerRef.current = controller;
-      if (showLoading) {
-        setLoading(true);
-        setNotice(null);
-      }
-      try {
-        const response = await api.diff(projectName, controller.signal);
-        if (refreshControllerRef.current === controller) {
-          setDiff(response);
-        }
-      } catch (diffError) {
-        if (
-          refreshControllerRef.current === controller &&
-          !(diffError instanceof LatitudeRequestCancelledError) &&
-          showLoading
-        ) {
-          setNotice(errorMessage(diffError));
-          setNoticeTone('error');
-        }
-      } finally {
-        if (refreshControllerRef.current === controller) {
-          refreshControllerRef.current = null;
-          refreshPending.current = false;
-          if (showLoading) {
-            setLoading(false);
-          }
-        }
-      }
-    },
-    [api, projectName],
-  );
-
-  useEffect(() => {
-    void loadDiff();
-    return () => {
-      refreshControllerRef.current?.abort();
-      refreshControllerRef.current = null;
-      refreshPending.current = false;
+      return api.diff(projectName, signal, cache);
     };
-  }, [loadDiff]);
-
-  const fetchRemote = useCallback(async () => {
-    if (refreshPending.current || pendingActionKeysRef.current.size > 0) {
-      return;
-    }
-    refreshPending.current = true;
-    try {
-      const response = await api.runGitAction(projectName, { action: 'fetch' });
-      setDiff(response.diff);
-    } catch {
-      // Background fetch failures should not interrupt local diff refreshes.
-    } finally {
-      refreshPending.current = false;
-    }
   }, [api, projectName]);
+  const {
+    cancel,
+    data: diff,
+    error,
+    loading,
+    refresh,
+    setData: setDiff,
+  } = useResource(load);
+
+  const loadDiff = useCallback(async () => {
+    if (pendingActionKeysRef.current.size) return actionQueue.current;
+    setNotice(null);
+    await refresh();
+  }, [refresh]);
 
   useActivePolling({
     enabled: active,
-    onLocalRefresh: () => loadDiff(false),
-    onRemoteRefresh: fetchRemote,
+    onRefresh: (mode) => {
+      if (!pendingActionKeysRef.current.size) return refresh(mode);
+    },
   });
 
   const runAction = useCallback(
@@ -116,6 +79,8 @@ export function useGitDiffController({
         return Promise.resolve();
       }
 
+      // An older poll must never overwrite an action's updated working tree.
+      cancel();
       pendingActionKeysRef.current.add(actionKey);
       setPendingActionKeys(new Set(pendingActionKeysRef.current));
       setNotice(null);
@@ -150,34 +115,34 @@ export function useGitDiffController({
       actionQueue.current = queuedAction;
       return queuedAction;
     },
-    [api, projectName],
+    [api, cancel, projectName, setDiff],
   );
 
-  const unstaged = diff?.file_changes.filter(canStage) ?? [];
-  const staged = diff?.file_changes.filter(canUnstage) ?? [];
+  const unstaged = useMemo(
+    () => diff?.file_changes.filter(canStage) ?? [],
+    [diff],
+  );
+  const staged = useMemo(
+    () => diff?.file_changes.filter(canUnstage) ?? [],
+    [diff],
+  );
 
   useEffect(() => {
-    const availablePaths = new Set(
-      (diff?.file_changes ?? []).filter(canStage).map((change) => change.path),
-    );
+    const availablePaths = new Set(unstaged.map((change) => change.path));
     setSelectedPaths((current) => {
       const next = new Set(
         Array.from(current).filter((path) => availablePaths.has(path)),
       );
       return next.size === current.size ? current : next;
     });
-    const availableStagedPaths = new Set(
-      (diff?.file_changes ?? [])
-        .filter(canUnstage)
-        .map((change) => change.path),
-    );
+    const availableStagedPaths = new Set(staged.map((change) => change.path));
     setSelectedStagedPaths((current) => {
       const next = new Set(
         Array.from(current).filter((path) => availableStagedPaths.has(path)),
       );
       return next.size === current.size ? current : next;
     });
-  }, [diff]);
+  }, [staged, unstaged]);
 
   const toggleSelected = useCallback((path: string) => {
     setSelectedPaths((current) => toggleSetValue(current, path));
@@ -197,8 +162,8 @@ export function useGitDiffController({
     loadDiff,
     loading,
     message,
-    notice,
-    noticeTone,
+    notice: error?.message ?? diff?.error ?? notice,
+    noticeTone: error || diff?.error ? ('error' as const) : noticeTone,
     pendingActionKeys,
     runAction,
     selectedPaths,

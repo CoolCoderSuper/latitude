@@ -46,13 +46,12 @@ export function ProjectRoute({
     project,
     refresh: loadProject,
   } = useProject({
-    active: isFocused,
+    active: isFocused && tab === 'deployments',
     api,
-    fetchRemote: tab !== 'code',
     projectName,
   });
 
-  const refreshControl = useRefreshControl(projectLoading, loadProject);
+  const refreshControl = useRefreshControl(loadProject);
 
   if (!project) {
     return (
@@ -89,9 +88,10 @@ export function ProjectRoute({
 
   return (
     <ProjectScreen
+      active={isFocused}
       api={api}
       project={project}
-      projectLoading={projectLoading}
+      refreshError={error}
       session={session}
       tab={tab}
       deviceHostname={deviceHostname ?? project.device_hostname}

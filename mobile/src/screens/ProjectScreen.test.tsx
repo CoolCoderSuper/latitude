@@ -89,7 +89,7 @@ function ProjectHarness() {
       onRefresh={jest.fn()}
       onSelectTab={setTab}
       project={project}
-      projectLoading={false}
+      active
       session={session}
       tab={tab}
     />
@@ -107,7 +107,7 @@ describe('ProjectScreen tabs', () => {
         onRefresh={jest.fn()}
         onSelectTab={jest.fn()}
         project={project}
-        projectLoading={false}
+        active
         session={session}
         tab="deployments"
       />,

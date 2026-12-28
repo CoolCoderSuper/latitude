@@ -4,7 +4,6 @@ import {
   ChevronRight,
   GripVertical,
   Plus,
-  Server,
   Trash2,
 } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
@@ -103,7 +102,7 @@ export function ServersScreen({
     for (let index = 0; index < list.length; index += 1) {
       const layout = rowLayouts.current.get(list[index].baseUrl);
       if (layout && centerY < layout.y + layout.height / 2) {
-        return index;
+        return index > sourceIndex ? index - 1 : index;
       }
     }
 
@@ -225,22 +224,15 @@ export function ServersScreen({
                       size={18}
                     />
                   </View>
-                  <View
-                    style={[
-                      styles.serverManagerIcon,
-                      active && styles.serverManagerIconActive,
-                    ]}
-                  >
-                    <Server
-                      color={active ? colors.onAccent : colors.accent}
-                      size={19}
-                    />
-                  </View>
                   <View style={styles.serverManagerBody}>
                     <Text numberOfLines={1} style={styles.serverManagerTitle}>
                       {label}
                     </Text>
-                    <Text numberOfLines={1} style={styles.serverManagerMeta}>
+                    <Text
+                      numberOfLines={1}
+                      ellipsizeMode="middle"
+                      style={styles.serverManagerMeta}
+                    >
                       {session.baseUrl}
                     </Text>
                   </View>
@@ -251,14 +243,12 @@ export function ServersScreen({
                         <Text style={styles.serverActiveText}>Active</Text>
                       </View>
                     ) : (
-                      <AppButton
-                        compact
+                      <IconButton
+                        accessibilityLabel={`Switch to ${label}`}
                         icon={<ChevronRight color={colors.text} size={16} />}
-                        label="Switch"
                         onPress={() => {
                           void onSwitchServer(session.baseUrl);
                         }}
-                        variant="secondary"
                       />
                     )}
                     <IconButton

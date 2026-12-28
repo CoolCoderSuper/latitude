@@ -1,141 +1,80 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
-import { LatitudeApiError, LatitudeRequestCancelledError } from '../../api';
+import { LatitudeApiError } from '../../api';
 import { DEFAULT_ROOT_TERMINAL } from '../../constants';
 import { useLatitudeApi } from '../../core/api/ApiContext';
-import { LatestRequestManager } from '../../core/async/latestRequest';
+import { useResource, type RefreshMode } from '../../core/async/useResource';
 import { useSession } from '../../core/session/SessionContext';
-import type {
-  ProjectSummary,
-  RootDesktopLink,
-  RootTerminalLink,
-} from '../../types';
 import { errorMessage } from '../../utils/errors';
-
-export type RefreshProjects = (
-  fetchRemote?: boolean,
-  quiet?: boolean,
-  autoRefresh?: boolean,
-) => Promise<void>;
 
 export function useProjects() {
   const api = useLatitudeApi();
   const { expireSession, session, updateDeviceHostname } = useSession();
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [rootTerminal, setRootTerminal] = useState<RootTerminalLink>(
-    DEFAULT_ROOT_TERMINAL,
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+
+  const load = useCallback(
+    (signal: AbortSignal, mode: RefreshMode) =>
+      api.projects(mode === 'remote', mode !== 'manual', signal),
+    [api],
   );
-  const [rootDesktop, setRootDesktop] = useState<RootDesktopLink | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const requestsRef = useRef(new LatestRequestManager());
-  const activeBaseUrlRef = useRef(session?.baseUrl ?? null);
-  const sessionBaseUrl = session?.baseUrl ?? null;
-
-  useEffect(() => {
-    activeBaseUrlRef.current = sessionBaseUrl;
-    requestsRef.current.cancel();
-    setProjects([]);
-    setRootTerminal(DEFAULT_ROOT_TERMINAL);
-    setRootDesktop(null);
-    setError(null);
-    setLoading(Boolean(sessionBaseUrl));
-  }, [sessionBaseUrl]);
-
-  const refresh = useCallback<RefreshProjects>(
-    async (fetchRemote = false, quiet = false, autoRefresh = false) => {
-      if (!session) {
-        return;
-      }
-
-      const request = requestsRef.current.begin(session.baseUrl, true);
-      if (!request) {
-        return;
-      }
-
-      if (!quiet) {
-        setLoading(true);
-        setError(null);
-      }
-
-      try {
-        const response = await api.projects(
-          fetchRemote,
-          autoRefresh,
-          request.controller.signal,
-        );
-        if (
-          !requestsRef.current.isCurrent(request) ||
-          activeBaseUrlRef.current !== session.baseUrl
-        ) {
-          return;
-        }
-
-        setProjects(response.projects);
-        setRootTerminal(response.root_terminal ?? DEFAULT_ROOT_TERMINAL);
-        setRootDesktop(response.root_desktop ?? null);
-        void updateDeviceHostname(session.baseUrl, response.device_hostname);
-      } catch (loadError) {
-        if (
-          loadError instanceof LatitudeRequestCancelledError ||
-          !requestsRef.current.isCurrent(request) ||
-          activeBaseUrlRef.current !== session.baseUrl
-        ) {
-          return;
-        }
-
-        if (loadError instanceof LatitudeApiError && loadError.status === 401) {
-          await expireSession(session);
-          return;
-        }
-        if (!quiet) {
-          setError(errorMessage(loadError));
-        }
-      } finally {
-        if (requestsRef.current.finish(request) && !quiet) {
-          setLoading(false);
-        }
-      }
-    },
-    [api, expireSession, session, updateDeviceHostname],
+  const { data, loading, error, refresh, cancel, setData } = useResource(
+    load,
+    sameProjectSnapshot,
   );
 
   useEffect(() => {
-    const requests = requestsRef.current;
-    if (session) {
-      void refresh();
+    if (session && error instanceof LatitudeApiError && error.status === 401) {
+      void expireSession(session);
     }
-    return () => requests.cancel();
-  }, [refresh, session]);
+  }, [error, expireSession, session]);
+
+  const hostname = data?.device_hostname?.trim();
+  useEffect(() => {
+    if (session && hostname && session.deviceHostname !== hostname) {
+      void updateDeviceHostname(session.baseUrl, hostname);
+    }
+  }, [hostname, session, updateDeviceHostname]);
 
   const setWorktreeArchived = useCallback(
     async (name: string, archived: boolean) => {
+      setArchiveError(null);
       try {
         await api.setWorktreeArchived(name, archived);
-        setProjects((current) =>
-          current.map((project) =>
-            project.name === name && project.worktree
-              ? {
-                  ...project,
-                  worktree: { ...project.worktree, archived },
-                }
-              : project,
-          ),
+        cancel();
+        setData(
+          (current) =>
+            current && {
+              ...current,
+              projects: current.projects.map((project) =>
+                project.name === name && project.worktree
+                  ? { ...project, worktree: { ...project.worktree, archived } }
+                  : project,
+              ),
+            },
         );
       } catch (archiveError) {
-        setError(errorMessage(archiveError));
+        setArchiveError(errorMessage(archiveError));
       }
     },
-    [api],
+    [api, cancel, setData],
   );
 
   return {
-    error,
+    error: error?.message ?? archiveError,
     loading,
-    projects,
-    refresh,
-    rootDesktop,
-    rootTerminal,
+    projects: data?.projects ?? [],
+    refresh: (mode: RefreshMode = 'manual') => {
+      if (mode === 'manual') setArchiveError(null);
+      return refresh(mode);
+    },
+    rootDesktop: data?.root_desktop ?? null,
+    rootTerminal: data?.root_terminal ?? DEFAULT_ROOT_TERMINAL,
     setWorktreeArchived,
   };
+}
+
+// Project metadata is small. Keep its identity on unchanged polls so the
+// navigator and all mounted panels don't rerender every five seconds.
+export function sameProjectSnapshot(current: unknown, next: unknown) {
+  return JSON.stringify(current) === JSON.stringify(next);
 }

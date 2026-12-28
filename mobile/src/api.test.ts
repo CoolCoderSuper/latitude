@@ -105,4 +105,34 @@ describe('LatitudePublicApi', () => {
       expect.objectContaining({ method: 'GET' }),
     );
   });
+
+  it('reuses an unchanged diff and accepts servers without entity tags', async () => {
+    const api = new LatitudePublicApi('http://latitude');
+    const cache = {};
+    const first = { file_changes: [], ahead: 1 };
+    const changed = { file_changes: [], ahead: 2 };
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        headers: new Headers({ ETag: '"a"' }),
+        json: async () => first,
+      } as Response)
+      .mockResolvedValueOnce({ status: 304 } as Response)
+      .mockResolvedValue({
+        ok: true,
+        headers: new Headers(),
+        json: async () => changed,
+      } as Response);
+    expect(await api.diff('demo', undefined, cache)).toBe(first);
+    expect(await api.diff('demo', undefined, cache)).toBe(first);
+    expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({
+      'If-None-Match': '"a"',
+    });
+    expect(await api.diff('demo', undefined, cache)).toBe(changed);
+    await api.diff('demo', undefined, cache);
+    expect(fetchMock.mock.calls[3][1]?.headers).not.toHaveProperty(
+      'If-None-Match',
+    );
+  });
 });

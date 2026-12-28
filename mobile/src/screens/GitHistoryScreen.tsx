@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronRight } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import type { LatitudePublicApi } from '../api';
@@ -11,8 +11,7 @@ import {
   ScreenHeader,
 } from '../components/ui';
 import { useRefreshControl, useTheme } from '../theme';
-import type { GitHistoryResponse } from '../types';
-import { errorMessage } from '../utils/errors';
+import { useResource } from '../core/async/useResource';
 import { appendDeviceHostname } from '../utils/headers';
 
 export function GitHistoryScreen({
@@ -29,25 +28,11 @@ export function GitHistoryScreen({
   projectName: string;
 }) {
   const { colors, styles } = useTheme();
-  const [history, setHistory] = useState<GitHistoryResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadHistory = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setHistory(await api.gitHistory(projectName));
-    } catch (loadError) {
-      setError(errorMessage(loadError));
-    } finally {
-      setLoading(false);
-    }
-  }, [api, projectName]);
-
-  useEffect(() => {
-    void loadHistory();
-  }, [loadHistory]);
+  const loadHistory = useCallback(
+    (signal: AbortSignal) => api.gitHistory(projectName, signal),
+    [api, projectName],
+  );
+  const { data: history, loading, error, refresh } = useResource(loadHistory);
 
   return (
     <View style={styles.flex}>
@@ -64,9 +49,9 @@ export function GitHistoryScreen({
       />
       <ScrollView
         contentContainerStyle={styles.screenContent}
-        refreshControl={useRefreshControl(loading, loadHistory)}
+        refreshControl={useRefreshControl(refresh)}
       >
-        {error && <InlineNotice text={error} tone="error" />}
+        {error && <InlineNotice text={error.message} tone="error" />}
         {loading && !history ? (
           <LoadingBlock label="Loading Git history" />
         ) : history?.commits.length ? (
@@ -95,7 +80,7 @@ export function GitHistoryScreen({
             ))}
           </View>
         ) : (
-          <EmptyState title="No commits found" />
+          !error && <EmptyState title="No commits found" />
         )}
       </ScrollView>
     </View>

@@ -55,10 +55,12 @@ async function deleteItem(key: string): Promise<void> {
 }
 
 async function loadSessionFallback(): Promise<SessionRecord | null> {
-  const [baseUrl, token] = await Promise.all([
+  const [activeBaseUrl, rememberedBaseUrl, token] = await Promise.all([
+    getItem(ACTIVE_BASE_URL_KEY),
     getItem(BASE_URL_KEY),
     getItem(TOKEN_KEY),
   ]);
+  const baseUrl = activeBaseUrl ?? rememberedBaseUrl;
 
   if (!baseUrl || !token) {
     return null;
@@ -85,15 +87,12 @@ async function saveActiveSession(session: SessionRecord | null): Promise<void> {
 }
 
 export async function loadSessions(): Promise<SessionRecord[]> {
-  const [rawSessions, fallbackSession] = await Promise.all([
-    getItem(SESSIONS_KEY),
-    loadSessionFallback(),
-  ]);
+  const sessions = parseSessions(await getItem(SESSIONS_KEY));
+  if (sessions.length) return sessions;
 
-  return mergeSessions([
-    ...parseSessions(rawSessions),
-    ...(fallbackSession ? [fallbackSession] : []),
-  ]);
+  // The legacy token has no hostname and must never replace a saved server.
+  const fallback = await loadSessionFallback();
+  return fallback ? [fallback] : [];
 }
 
 export async function loadSession(): Promise<SessionRecord | null> {

@@ -1,4 +1,11 @@
-import { Check, Download, Trash2, Upload } from 'lucide-react-native';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Trash2,
+  Upload,
+} from 'lucide-react-native';
 import { memo, useCallback, useMemo } from 'react';
 import {
   FlatList,
@@ -62,7 +69,12 @@ export function DiffSection({
       ) : (
         changes.map((change) => {
           const isOpen = expanded.has(`${section}:${change.path}`);
-          const visibleDiffs = visibleDiffsForSection(change, section);
+          const visibleDiffs = isOpen
+            ? visibleDiffsForSection(change, section)
+            : [];
+          const slash = change.path.lastIndexOf('/');
+          const filename = change.path.slice(slash + 1);
+          const directory = change.path.slice(0, slash + 1);
           const actionLabel = section === 'unstaged' ? 'Stage' : 'Unstage';
           const actionName =
             section === 'unstaged' ? 'stage_file' : 'unstage_file';
@@ -101,31 +113,48 @@ export function DiffSection({
                   </Pressable>
                 )}
                 <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: isOpen }}
+                  accessibilityLabel={`${change.path}, ${statusLabel(change)}`}
                   onPress={() => onToggle(`${section}:${change.path}`)}
                   style={({ pressed }) => [
                     styles.fileSummaryMain,
                     pressed && styles.pressed,
                   ]}
                 >
-                  <Text style={styles.statusBadge}>{statusLabel(change)}</Text>
+                  {isOpen ? (
+                    <ChevronDown color={colors.muted} size={16} />
+                  ) : (
+                    <ChevronRight color={colors.muted} size={16} />
+                  )}
                   <View style={styles.cardBody}>
-                    <Text numberOfLines={2} style={styles.filePath}>
-                      {change.path}
+                    <Text
+                      numberOfLines={1}
+                      ellipsizeMode="middle"
+                      style={styles.filePath}
+                    >
+                      {filename}
                     </Text>
+                    {directory !== '' && (
+                      <Text
+                        numberOfLines={1}
+                        ellipsizeMode="head"
+                        style={styles.gitHistoryMeta}
+                      >
+                        {directory}
+                      </Text>
+                    )}
                     {change.original_path && (
                       <Text numberOfLines={1} style={styles.cardMeta}>
                         from {change.original_path}
                       </Text>
                     )}
                   </View>
-                  <Text style={styles.cardMeta}>
-                    {visibleDiffs.length === 0
-                      ? 'status'
-                      : `${visibleDiffs.length} diff${visibleDiffs.length === 1 ? '' : 's'}`}
-                  </Text>
+                  <Text style={styles.statusBadge}>{statusLabel(change)}</Text>
                 </Pressable>
                 <View style={styles.fileRowActions}>
                   <Pressable
+                    accessibilityRole="button"
                     accessibilityLabel={`${actionLabel} ${change.path}`}
                     disabled={actionPending}
                     onPress={() => onAction(change)}
@@ -136,14 +165,14 @@ export function DiffSection({
                     ]}
                   >
                     {section === 'unstaged' ? (
-                      <Upload color={colors.onAccent} size={14} />
+                      <Upload color={colors.onAccent} size={18} />
                     ) : (
-                      <Download color={colors.onAccent} size={14} />
+                      <Download color={colors.onAccent} size={18} />
                     )}
-                    <Text style={styles.fileRowActionText}>{actionLabel}</Text>
                   </Pressable>
                   {section === 'unstaged' && onDiscard && (
                     <Pressable
+                      accessibilityRole="button"
                       accessibilityLabel={`Discard ${change.path}`}
                       disabled={discardPending}
                       onPress={() => onDiscard(change)}
@@ -154,15 +183,7 @@ export function DiffSection({
                         pressed && !discardPending && styles.pressed,
                       ]}
                     >
-                      <Trash2 color={colors.danger} size={14} />
-                      <Text
-                        style={[
-                          styles.fileRowActionText,
-                          styles.fileRowDangerActionText,
-                        ]}
-                      >
-                        Discard
-                      </Text>
+                      <Trash2 color={colors.danger} size={18} />
                     </Pressable>
                   )}
                 </View>

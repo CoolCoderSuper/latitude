@@ -24,6 +24,7 @@ import type { DeploymentSummary, ProjectDetail, SessionRecord } from '../types';
 import { appendDeviceHostname } from '../utils/headers';
 
 export function ProjectScreen({
+  active,
   api,
   deviceHostname,
   onBack,
@@ -32,10 +33,11 @@ export function ProjectScreen({
   onRefresh,
   onSelectTab,
   project,
-  projectLoading,
+  refreshError,
   session,
   tab,
 }: {
+  active: boolean;
   api: LatitudePublicApi;
   deviceHostname?: string;
   onBack: () => void;
@@ -44,7 +46,7 @@ export function ProjectScreen({
   onRefresh: () => void | Promise<void>;
   onSelectTab: (tab: ProjectTab) => void;
   project: ProjectDetail;
-  projectLoading: boolean;
+  refreshError?: string;
   session: SessionRecord;
   tab: ProjectTab;
 }) {
@@ -67,27 +69,16 @@ export function ProjectScreen({
     });
   }, [tab]);
 
-  const selectTab = useCallback(
-    (nextTab: ProjectTab) => {
-      onSelectTab(nextTab);
-    },
-    [onSelectTab],
-  );
-
   const selectAdjacentTab = useCallback(
     (direction: number) => {
       const currentIndex = PROJECT_TABS.indexOf(tab);
       const nextTab = PROJECT_TABS[currentIndex + direction];
       if (nextTab) {
-        selectTab(nextTab);
+        onSelectTab(nextTab);
       }
     },
-    [selectTab, tab],
+    [onSelectTab, tab],
   );
-
-  const handleCodeInteractionChange = useCallback((active: boolean) => {
-    setCodeInteractionActive(active);
-  }, []);
 
   const tabSwipeResponder = useMemo(
     () =>
@@ -147,7 +138,7 @@ export function ProjectScreen({
             />
           }
           label="Apps"
-          onPress={() => selectTab('deployments')}
+          onPress={() => onSelectTab('deployments')}
         />
         <SegmentButton
           active={tab === 'code'}
@@ -158,7 +149,7 @@ export function ProjectScreen({
             />
           }
           label="Code"
-          onPress={() => selectTab('code')}
+          onPress={() => onSelectTab('code')}
         />
         <SegmentButton
           active={tab === 'files'}
@@ -169,7 +160,7 @@ export function ProjectScreen({
             />
           }
           label="Files"
-          onPress={() => selectTab('files')}
+          onPress={() => onSelectTab('files')}
         />
         <SegmentButton
           active={tab === 'terminal'}
@@ -180,11 +171,12 @@ export function ProjectScreen({
             />
           }
           label="Terminal"
-          onPress={() => selectTab('terminal')}
+          onPress={() => onSelectTab('terminal')}
         />
       </View>
       <View style={styles.tabPager} {...tabSwipeResponder.panHandlers}>
         <View
+          aria-hidden={tab !== 'deployments'}
           pointerEvents={tab === 'deployments' ? 'auto' : 'none'}
           style={[
             styles.tabPage,
@@ -199,12 +191,13 @@ export function ProjectScreen({
               deployments={project.deployments}
               onOpenViewer={onOpenViewer}
               onRefresh={onRefresh}
-              refreshing={projectLoading}
+              refreshError={refreshError}
               projectName={project.name}
             />
           )}
         </View>
         <View
+          aria-hidden={tab !== 'code'}
           pointerEvents={tab === 'code' ? 'auto' : 'none'}
           style={[
             styles.tabPage,
@@ -213,15 +206,16 @@ export function ProjectScreen({
         >
           {visitedTabs.has('code') && (
             <DiffPanel
-              active={tab === 'code'}
+              active={active && tab === 'code'}
               api={api}
-              onCodeInteractionChange={handleCodeInteractionChange}
+              onCodeInteractionChange={setCodeInteractionActive}
               onOpenHistory={onOpenGitHistory}
               projectName={project.name}
             />
           )}
         </View>
         <View
+          aria-hidden={tab !== 'files'}
           pointerEvents={tab === 'files' ? 'auto' : 'none'}
           style={[
             styles.tabPage,
@@ -231,7 +225,7 @@ export function ProjectScreen({
           {visitedTabs.has('files') && (
             <FilesPanel
               ref={filesPanelRef}
-              active={tab === 'files'}
+              active={active && tab === 'files'}
               api={api}
               projectName={project.name}
               session={session}
@@ -240,6 +234,7 @@ export function ProjectScreen({
           )}
         </View>
         <View
+          aria-hidden={tab !== 'terminal'}
           pointerEvents={tab === 'terminal' ? 'auto' : 'none'}
           style={[
             styles.tabPage,
