@@ -87,6 +87,54 @@ pub(super) async fn workspace_exec(
     }
 }
 
+pub(super) fn workspace_command(program: &str, environment: Vec<(String, String)>) -> Command {
+    #[cfg(windows)]
+    let program = resolve_windows_program(program, &environment);
+    let mut command = Command::new(program);
+    command.envs(environment);
+    command
+}
+
+#[cfg(windows)]
+fn resolve_windows_program(program: &str, environment: &[(String, String)]) -> std::path::PathBuf {
+    use std::{env, ffi::OsString, path::Path};
+
+    // Rust only infers .exe. Leave explicit paths and extensions to Command.
+    let path = Path::new(program);
+    if path.file_name() != Some(program.as_ref()) || path.extension().is_some() {
+        return path.to_owned();
+    }
+
+    let variable = |key: &str| {
+        environment
+            .iter()
+            .rev()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, value)| OsString::from(value))
+            .or_else(|| env::var_os(key))
+    };
+    let search_path = variable("PATH").unwrap_or_default();
+    let extensions = variable("PATHEXT").unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+    let names: Vec<_> = extensions
+        .to_string_lossy()
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| ext.starts_with('.') && !ext.contains(['/', '\\', ':']))
+        .map(|ext| format!("{program}{ext}"))
+        .collect();
+
+    // Never let an empty PATH entry turn the current directory into a search root.
+    for directory in env::split_paths(&search_path).filter(|dir| dir.is_absolute()) {
+        for name in &names {
+            let candidate = directory.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    path.to_owned()
+}
+
 pub(crate) async fn execute_workspace_process(
     request: WorkspaceExecRequest,
 ) -> Result<WorkspaceProcessOutput> {
@@ -96,8 +144,8 @@ pub(crate) async fn execute_workspace_process(
     let cwd = request.cwd.as_deref().map(terminal_cwd);
 
     let started = Instant::now();
-    let mut command = Command::new(&request.program);
-    command.args(&request.args).envs(request.environment);
+    let mut command = workspace_command(&request.program, request.environment);
+    command.args(&request.args);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -173,6 +221,50 @@ mod tests {
         let (bytes, truncated) = truncate_bytes(vec![1, 2, 3], 3);
         assert_eq!(bytes, [1, 2, 3]);
         assert!(!truncated);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn workspace_process_launches_a_cmd_shim_using_path_and_pathext() {
+        let root = std::env::temp_dir().join(format!("latitude path {}", rand::random::<u64>()));
+        let second = root.join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(root.join("t3.cmd"), "@echo first cmd [%~1]\r\n").unwrap();
+        std::fs::write(root.join("t3.bat"), "@echo first bat\r\n").unwrap();
+        std::fs::write(second.join("t3.exe"), b"not an executable").unwrap();
+
+        let request = WorkspaceExecRequest::captured(
+            "t3",
+            vec!["project with spaces".into()],
+            None,
+            Duration::from_secs(10),
+            4096,
+        )
+        .with_environment(
+            "Path",
+            &format!(r#""{}";{}"#, root.display(), second.display()),
+        )
+        .with_environment("PathExt", ".EXE;.CMD;.BAT");
+        let output = execute_workspace_process(request).await;
+        std::fs::remove_dir_all(root).unwrap();
+        let output = output.unwrap();
+        assert_eq!(output.status_code, Some(0));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "first cmd [project with spaces]"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_program_lookup_preserves_explicit_and_missing_commands() {
+        let environment = vec![("PATH".into(), String::new())];
+        for program in [r"C:\tools\t3", r".\t3", "t3.cmd", "missing"] {
+            assert_eq!(
+                resolve_windows_program(program, &environment),
+                std::path::Path::new(program)
+            );
+        }
     }
 
     #[cfg(windows)]

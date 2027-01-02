@@ -19,7 +19,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
     sync::{Mutex, mpsc},
 };
 use tokio_tungstenite::{
@@ -27,7 +26,7 @@ use tokio_tungstenite::{
     tungstenite::{self, client::IntoClientRequest},
 };
 
-use super::{WorkspaceHostState, WorkspaceServices};
+use super::{WorkspaceHostState, WorkspaceServices, process::workspace_command};
 
 #[derive(Default)]
 pub(super) struct NeovimSessions {
@@ -267,7 +266,7 @@ async fn run_local(
     cwd: PathBuf,
     connections: &mut mpsc::Receiver<WebSocket>,
 ) -> Result<()> {
-    let mut command = Command::new("nvim");
+    let mut command = workspace_command("nvim", Vec::new());
     command
         // Open the directory after init.lua has finished. Passing it as the
         // initial file lets directory plugins run during config-created tabs.
